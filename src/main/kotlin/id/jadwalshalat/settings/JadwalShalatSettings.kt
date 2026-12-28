@@ -83,8 +83,10 @@ class JadwalShalatSettings : PersistentStateComponent<JadwalShalatSettings.State
 
     override fun loadState(state: State) {
         synchronized(lock) {
-            cityId = runCatching { MyQuranClient.validateCityId(state.cityId) }
+            val validatedId = runCatching { MyQuranClient.validateCityId(state.cityId) }
                 .getOrDefault(DEFAULT_CITY_ID)
+            // Migrate legacy myQuran v2 Jakarta ID ("1301") to v3 hash ID automatically.
+            cityId = if (validatedId == LEGACY_JAKARTA_CITY_ID) DEFAULT_CITY_ID else validatedId
             cityName = state.cityName.trim().ifEmpty { DEFAULT_CITY_NAME }
             cityRegion = state.cityRegion.trim().ifEmpty { DEFAULT_CITY_REGION }
             showCityName = state.showCityName
@@ -98,10 +100,11 @@ class JadwalShalatSettings : PersistentStateComponent<JadwalShalatSettings.State
     }
 
     companion object {
-        const val DEFAULT_CITY_ID = "1301"
+        const val DEFAULT_CITY_ID = "58a2fc6ed39fd083f55d4182bf88826d"
         const val DEFAULT_CITY_NAME = "KOTA JAKARTA"
         const val DEFAULT_CITY_REGION = "DKI JAKARTA"
         const val DEFAULT_REMINDER_OFFSETS = "15, 10, 5"
+        private const val LEGACY_JAKARTA_CITY_ID = "1301"
 
         fun getInstance(): JadwalShalatSettings {
             return ApplicationManager.getApplication().getService(JadwalShalatSettings::class.java)

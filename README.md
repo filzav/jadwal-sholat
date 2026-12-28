@@ -2,7 +2,7 @@
 
 Android Studio / IntelliJ Platform plugin that displays official Indonesian prayer times (**Kementerian Agama RI**) and sends configurable reminders before each prayer and when prayer time begins.
 
-Schedule data comes from **Bimas Islam / Kementerian Agama RI** via the [myQuran v2 API](https://api.myquran.com/), the same data source used by [Sholat Reminder](https://github.com/adityaputra11/sholat-reminder) for VS Code by Aditya Putra Pratama.
+Schedule data comes from **Bimas Islam / Kementerian Agama RI** via the [myQuran v3 API](https://api.myquran.com/).
 
 ---
 
@@ -16,7 +16,7 @@ Schedule data comes from **Bimas Islam / Kementerian Agama RI** via the [myQuran
 - **Offline resilience**: Non-roamable daily cache (`jadwalShalatCache.xml`), automatic midnight rollover, and exponential backoff retry
 - **IDE-native networking**: Respects Android Studio HTTP proxy, custom trusted CAs, and instant request cancellation
 
-> Notifications cover **Subuh, Dzuhur, Ashar, Maghrib, and Isya**. Imsak, Terbit, and Dhuha are displayed in the schedule only. Default city: **KOTA JAKARTA** (`1301`).
+> Notifications cover **Subuh, Dzuhur, Ashar, Maghrib, and Isya**. Imsak, Terbit, and Dhuha are displayed in the schedule only. Default city: **KOTA JAKARTA**.
 
 ---
 
@@ -43,7 +43,7 @@ For full component diagrams, sequence flows, threading rules, and security invar
 | Guide | Description |
 | :--- | :--- |
 | **[Architecture Guide](docs/ARCHITECTURE.md)** | Module breakdown, Mermaid component/sequence/tick diagrams, concurrency model, and security invariants |
-| **[API & Data Contracts](docs/API.md)** | myQuran v2 endpoints, JSON schemas, WIB/WITA/WIT mapping rules, retry backoff, and `plugin.xml` extension contracts |
+| **[API & Data Contracts](docs/API.md)** | myQuran v3 endpoints, JSON schemas, WIB/WITA/WIT mapping rules, retry backoff, and `plugin.xml` extension contracts |
 | **[Developer Setup & Testing](docs/SETUP.md)** | Cross-platform setup (Windows/macOS/Linux), `local.properties`, Gradle tasks, 49-test suite overview, and troubleshooting |
 
 ---

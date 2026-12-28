@@ -105,7 +105,7 @@ class SearchCityAction : AnAction(), DumbAware {
                     JadwalShalatBundle.message("city.search.title"),
                     cities,
                 ) {
-                    override fun getTextFor(value: City): String = "${value.lokasi}  (${value.id})"
+                    override fun getTextFor(value: City): String = value.lokasi
 
                     override fun isSpeedSearchEnabled(): Boolean = true
 

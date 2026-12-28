@@ -42,6 +42,7 @@ class PrayerCoordinatorTest {
         var fetcher: (String, String, ProgressIndicator?) -> DailySchedule = { cityId, isoDate, _ ->
             scheduleFor(cityId = cityId, isoDate = isoDate)
         },
+        var citiesFetcher: (ProgressIndicator?) -> List<id.jadwalshalat.model.City> = { emptyList() },
         executor: Executor = Executor { runnable -> runnable.run() },
     ) {
         val currentInstant = AtomicReference(initialTime.toInstant())
@@ -58,6 +59,7 @@ class PrayerCoordinatorTest {
             },
             listenerNotifier = { listenerCalls.incrementAndGet() },
             executorProvider = { executor },
+            cityListFetcher = { indicator -> citiesFetcher(indicator) },
         )
 
         fun setTime(time: ZonedDateTime) {
@@ -274,6 +276,7 @@ class PrayerCoordinatorTest {
     fun `switching to WIT city near WIB midnight adjusts date to city timezone`() {
         // 2026-12-28 23:30 WIB == 2026-12-29 01:30 WIT
         val requestedDates = CopyOnWriteArrayList<String>()
+        val jayapuraV3Id = "b53b3a3d6ab90ce0268229151c9bde11"
         val harness = Harness(
             initialTime = wib(2026, 12, 28, 23, 30, 0),
             fetcher = { cityId, isoDate, _ ->
@@ -286,7 +289,7 @@ class PrayerCoordinatorTest {
                 )
             },
         )
-        harness.settings.updateCity("3329", "KOTA JAYAPURA", "DKI JAKARTA")
+        harness.settings.updateCity(jayapuraV3Id, "KOTA JAYAPURA", "DKI JAKARTA")
 
         val outcome = harness.coordinator.refreshSync()
 
@@ -298,24 +301,56 @@ class PrayerCoordinatorTest {
     }
 
     @Test
+    fun `refreshSync automatically migrates legacy numeric v2 city ID to matching v3 ID`() {
+        val bandungV3Id = "d2ddea18f00665ce8623e36bd4e3c7c5"
+        val fetchedCityIds = CopyOnWriteArrayList<String>()
+        val harness = Harness(
+            initialTime = wib(2026, 12, 28, 10, 0, 0),
+            citiesFetcher = {
+                listOf(
+                    id.jadwalshalat.model.City(bandungV3Id, "KAB. BANDUNG"),
+                    id.jadwalshalat.model.City(JadwalShalatSettings.DEFAULT_CITY_ID, "KOTA JAKARTA"),
+                )
+            },
+            fetcher = { cityId, isoDate, _ ->
+                fetchedCityIds.add(cityId)
+                scheduleFor(
+                    cityId = cityId,
+                    isoDate = isoDate,
+                    cityName = "KAB. BANDUNG",
+                    region = "JAWA BARAT",
+                )
+            },
+        )
+        harness.settings.updateCity("1201", "KAB. BANDUNG", "JAWA BARAT")
+
+        val outcome = harness.coordinator.refreshSync()
+
+        assertTrue(outcome.updated)
+        assertEquals(bandungV3Id, harness.settings.cityId)
+        assertTrue(fetchedCityIds.all { it == bandungV3Id })
+    }
+
+    @Test
     fun `concurrent changeCity invalidates stale in-flight refreshSync via fetchGeneration`() {
         val startedSync = CountDownLatch(1)
         val allowSyncFinish = CountDownLatch(1)
+        val makassarV3Id = "67c6a1e7ce56d3d6fa748ab6d9af3fd7"
         val pool = Executors.newFixedThreadPool(3)
         try {
             val harness = Harness(
                 initialTime = wib(2026, 12, 28, 10, 0, 0),
                 executor = pool,
                 fetcher = { cityId, isoDate, _ ->
-                    if (cityId == "1301" && isoDate == "2026-12-28") {
+                    if (cityId == JadwalShalatSettings.DEFAULT_CITY_ID && isoDate == "2026-12-28") {
                         startedSync.countDown()
                         allowSyncFinish.await(5, TimeUnit.SECONDS)
                     }
                     scheduleFor(
                         cityId = cityId,
                         isoDate = isoDate,
-                        cityName = if (cityId == "1638") "KOTA MAKASSAR" else "KOTA JAKARTA",
-                        region = if (cityId == "1638") "SULAWESI SELATAN" else "DKI JAKARTA",
+                        cityName = if (cityId == makassarV3Id) "KOTA MAKASSAR" else "KOTA JAKARTA",
+                        region = if (cityId == makassarV3Id) "SULAWESI SELATAN" else "DKI JAKARTA",
                     )
                 },
             )
@@ -324,12 +359,12 @@ class PrayerCoordinatorTest {
             assertTrue(startedSync.await(5, TimeUnit.SECONDS))
 
             // Switch city while Jakarta refreshSync is blocked on network
-            harness.coordinator.changeCity("1638", "KOTA MAKASSAR")
+            harness.coordinator.changeCity(makassarV3Id, "KOTA MAKASSAR")
             allowSyncFinish.countDown()
 
             val syncOutcome = syncFuture.get(5, TimeUnit.SECONDS)
             assertFalse("Stale refreshSync should not report updated=true", syncOutcome.updated)
-            assertEquals("1638", harness.settings.cityId)
+            assertEquals(makassarV3Id, harness.settings.cityId)
         } finally {
             pool.shutdownNow()
         }
@@ -339,8 +374,8 @@ class PrayerCoordinatorTest {
     fun `loadCachedForTest restores valid cache and rejects corrupt or mismatched city JSON`() {
         val gson = Gson()
         val harness = Harness(initialTime = wib(2026, 12, 28, 10, 0, 0))
-        val today = scheduleFor("1301", "2026-12-28")
-        val tomorrow = scheduleFor("1301", "2026-12-29")
+        val today = scheduleFor(JadwalShalatSettings.DEFAULT_CITY_ID, "2026-12-28")
+        val tomorrow = scheduleFor(JadwalShalatSettings.DEFAULT_CITY_ID, "2026-12-29")
 
         // Corrupt JSON is ignored safely
         harness.cache.save("{not valid json", null)
@@ -427,7 +462,7 @@ class PrayerCoordinatorTest {
 
     companion object {
         private fun scheduleFor(
-            cityId: String = "1301",
+            cityId: String = JadwalShalatSettings.DEFAULT_CITY_ID,
             isoDate: String = "2026-12-28",
             cityName: String = "KOTA JAKARTA",
             region: String = "DKI JAKARTA",

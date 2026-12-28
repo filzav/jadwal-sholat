@@ -10,6 +10,7 @@ import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.util.concurrency.AppExecutorUtil
 import id.jadwalshalat.JadwalShalatBundle
 import id.jadwalshalat.api.MyQuranClient
+import id.jadwalshalat.model.City
 import id.jadwalshalat.model.DailySchedule
 import id.jadwalshalat.model.NextPrayer
 import id.jadwalshalat.model.ParsedSchedule
@@ -52,6 +53,7 @@ class PrayerCoordinator internal constructor(
     private val notificationSink: (title: String, content: String, type: NotificationType, lingerMillis: Long) -> Unit,
     private val listenerNotifier: (() -> Unit)?,
     private val executorProvider: () -> Executor,
+    private val cityListFetcher: (indicator: ProgressIndicator?) -> List<City> = MyQuranClient::fetchCities,
 ) : Disposable {
     constructor() : this(
         clockProvider = Instant::now,
@@ -63,6 +65,7 @@ class PrayerCoordinator internal constructor(
         },
         listenerNotifier = null,
         executorProvider = AppExecutorUtil::getAppExecutorService,
+        cityListFetcher = MyQuranClient::fetchCities,
     )
 
     @Volatile
@@ -320,7 +323,18 @@ class PrayerCoordinator internal constructor(
     private fun loadSchedules(expectedGen: Long, indicator: ProgressIndicator?): String? {
         val settings = settingsProvider()
         val cache = cacheProvider()
-        val requestedCityId = settings.cityId
+        var requestedCityId = settings.cityId
+        if (MyQuranClient.isLegacyV2CityId(requestedCityId)) {
+            val migrated = migrateLegacyCityId(settings.cityName, indicator)
+            if (migrated != null) {
+                synchronized(stateLock) {
+                    if (settings.cityId == requestedCityId) {
+                        settings.updateCity(migrated.id, migrated.lokasi)
+                    }
+                }
+                requestedCityId = migrated.id
+            }
+        }
         val fetched = repository.fetchForCity(requestedCityId, settings.cityRegion, indicator)
         val expectedTomorrowDate = fetched.today.date.plusDays(1)
 
@@ -359,6 +373,19 @@ class PrayerCoordinator internal constructor(
             }
             fetched.today.schedule.cityName
         }
+    }
+
+    private fun migrateLegacyCityId(
+        savedCityName: String,
+        indicator: ProgressIndicator?,
+    ): City? {
+        val normalized = savedCityName.trim()
+        val cities = runCatching { cityListFetcher(indicator) }
+            .onFailure { err -> if (err is ProcessCanceledException) throw err }
+            .getOrNull()
+            ?: return null
+        return cities.firstOrNull { it.lokasi.equals(normalized, ignoreCase = true) }
+            ?: cities.firstOrNull { it.id == JadwalShalatSettings.DEFAULT_CITY_ID }
     }
 
     private fun tick() {

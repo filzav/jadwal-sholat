@@ -185,14 +185,17 @@ class PluginPlatformIntegrationTest : BasePlatformTestCase() {
     fun testMyQuranClientHttpIntegrationSuccessErrorSizeLimitAndCancellation() {
         val httpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server = httpServer
+        val jakartaId = JadwalShalatSettings.DEFAULT_CITY_ID
+        val acehId = "c4ca4238a0b923820dcc509a6f75849b"
 
         val citiesJson = """
             {
               "status": true,
+              "message": "success",
               "data": [
-                {"id": "1301", "lokasi": "KOTA JAKARTA"},
+                {"id": "$jakartaId", "lokasi": "KOTA JAKARTA"},
                 {"id": "../evil", "lokasi": "SHOULD BE FILTERED"},
-                {"id": "1201", "lokasi": "KAB. BANDUNG"}
+                {"id": "$acehId", "lokasi": "KAB. ACEH BARAT"}
               ]
             }
         """.trimIndent()
@@ -200,70 +203,73 @@ class PluginPlatformIntegrationTest : BasePlatformTestCase() {
         val validScheduleJson = """
             {
               "status": true,
+              "message": "success",
               "data": {
-                "id": "1301",
-                "lokasi": "KOTA JAKARTA",
-                "daerah": "DKI JAKARTA",
+                "id": "$jakartaId",
+                "kabko": "KOTA JAKARTA",
+                "prov": "DKI JAKARTA",
                 "jadwal": {
-                  "tanggal": "Senin, 28/12/2026",
-                  "date": "2026-12-28",
-                  "imsak": "04:05",
-                  "subuh": "04:15",
-                  "terbit": "05:35",
-                  "dhuha": "06:00",
-                  "dzuhur": "11:55",
-                  "ashar": "15:20",
-                  "maghrib": "18:05",
-                  "isya": "19:20"
+                  "2026-12-28": {
+                    "tanggal": "Senin, 28/12/2026",
+                    "imsak": "04:07",
+                    "subuh": "04:17",
+                    "terbit": "05:36",
+                    "dhuha": "06:05",
+                    "dzuhur": "11:58",
+                    "ashar": "15:24",
+                    "maghrib": "18:12",
+                    "isya": "19:27"
+                  }
                 }
               }
             }
         """.trimIndent()
 
-        httpServer.createContext("/v2/sholat/kota/semua") { exchange ->
+        httpServer.createContext("/v3/sholat/kabkota/semua") { exchange ->
             val bytes = citiesJson.toByteArray(StandardCharsets.UTF_8)
             exchange.responseHeaders.add("Content-Type", "application/json")
             exchange.sendResponseHeaders(200, bytes.size.toLong())
             exchange.responseBody.use { it.write(bytes) }
         }
 
-        httpServer.createContext("/v2/sholat/jadwal/1301/2026-12-28") { exchange ->
+        httpServer.createContext("/v3/sholat/jadwal/$jakartaId/2026-12-28") { exchange ->
             val bytes = validScheduleJson.toByteArray(StandardCharsets.UTF_8)
             exchange.responseHeaders.add("Content-Type", "application/json")
             exchange.sendResponseHeaders(200, bytes.size.toLong())
             exchange.responseBody.use { it.write(bytes) }
         }
 
-        httpServer.createContext("/v2/sholat/jadwal/5000/2026-12-28") { exchange ->
+        httpServer.createContext("/v3/sholat/jadwal/5000/2026-12-28") { exchange ->
             val bytes = "Internal Server Error".toByteArray(StandardCharsets.UTF_8)
             exchange.sendResponseHeaders(500, bytes.size.toLong())
             exchange.responseBody.use { it.write(bytes) }
         }
 
-        httpServer.createContext("/v2/sholat/jadwal/9999/2026-12-28") { exchange ->
+        httpServer.createContext("/v3/sholat/jadwal/9999/2026-12-28") { exchange ->
             val huge = ByteArray(MyQuranClient.MAX_SCHEDULE_RESPONSE_BYTES + 4096) { 'a'.code.toByte() }
             exchange.sendResponseHeaders(200, huge.size.toLong())
             exchange.responseBody.use { it.write(huge) }
         }
 
         httpServer.start()
-        val baseUrl = "http://127.0.0.1:${httpServer.address.port}/v2"
+        val baseUrl = "http://127.0.0.1:${httpServer.address.port}/v3"
 
         // 1. Cities fetch over real HTTP stack
-        val cities = MyQuranClient.fetchCitiesFromUrl("$baseUrl/sholat/kota/semua", enforceAllowedHost = false)
+        val cities = MyQuranClient.fetchCitiesFromUrl("$baseUrl/sholat/kabkota/semua", enforceAllowedHost = false)
         assertEquals(2, cities.size)
-        assertEquals("1201", cities[0].id)
-        assertEquals("1301", cities[1].id)
+        assertEquals(acehId, cities[0].id)
+        assertEquals(jakartaId, cities[1].id)
 
         // 2. Schedule fetch over real HTTP stack
         val schedule = MyQuranClient.fetchScheduleFromBaseUrl(
             baseUrl = baseUrl,
-            cityId = "1301",
+            cityId = jakartaId,
             isoDate = "2026-12-28",
             enforceAllowedHost = false,
         )
         assertEquals("KOTA JAKARTA", schedule.cityName)
-        assertEquals("04:15", schedule.subuh)
+        assertEquals("DKI JAKARTA", schedule.region)
+        assertEquals("04:17", schedule.subuh)
 
         // 3. HTTP 500 fails cleanly
         assertTrue(
@@ -282,14 +288,14 @@ class PluginPlatformIntegrationTest : BasePlatformTestCase() {
         // 5. Host enforcement blocks non-myquran host
         assertTrue(
             runCatching {
-                MyQuranClient.fetchScheduleFromBaseUrl(baseUrl, "1301", "2026-12-28", enforceAllowedHost = true)
+                MyQuranClient.fetchScheduleFromBaseUrl(baseUrl, jakartaId, "2026-12-28", enforceAllowedHost = true)
             }.isFailure,
         )
 
         // 6. Canceled ProgressIndicator aborts immediately with ProcessCanceledException
         val canceled = EmptyProgressIndicator().apply { cancel() }
         val cancelResult = runCatching {
-            MyQuranClient.fetchCitiesFromUrl("$baseUrl/sholat/kota/semua", enforceAllowedHost = false, indicator = canceled)
+            MyQuranClient.fetchCitiesFromUrl("$baseUrl/sholat/kabkota/semua", enforceAllowedHost = false, indicator = canceled)
         }.exceptionOrNull()
         assertTrue("Expected ProcessCanceledException but got $cancelResult", cancelResult is ProcessCanceledException)
     }

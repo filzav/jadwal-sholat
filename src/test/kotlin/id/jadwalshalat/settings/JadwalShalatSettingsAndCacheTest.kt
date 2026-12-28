@@ -51,6 +51,16 @@ class JadwalShalatSettingsAndCacheTest {
     }
 
     @Test
+    fun `settings loadState migrates legacy v2 Jakarta city ID 1301 to v3 default ID`() {
+        val settings = JadwalShalatSettings()
+        settings.loadState(JadwalShalatSettings.State().apply {
+            cityId = "1301"
+            cityName = "KOTA JAKARTA"
+        })
+        assertEquals(JadwalShalatSettings.DEFAULT_CITY_ID, settings.cityId)
+    }
+
+    @Test
     fun `settings updateCity preserves region when newRegion is null`() {
         val settings = JadwalShalatSettings()
         settings.updateCity("1638", "KOTA MAKASSAR", "SULAWESI SELATAN")

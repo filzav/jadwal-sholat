@@ -4,9 +4,9 @@ This document describes the external HTTP API consumed by the plugin, the timezo
 
 ---
 
-## 1. External API — myQuran v2 (Kementerian Agama RI)
+## 1. External API — myQuran v3 (Kementerian Agama RI)
 
-- **Base URL**: `https://api.myquran.com/v2`
+- **Base URL**: `https://api.myquran.com/v3`
 - **Transport**: IntelliJ Platform `HttpRequests` (honors IDE HTTP proxy, PAC scripts, `CertificateManager` custom CAs, and `ProgressIndicator` cancellation)
 - **Request Headers**:
   - `Accept: application/json`
@@ -19,7 +19,7 @@ This document describes the external HTTP API consumed by the plugin, the timezo
 ### 1.1 List All Indonesian Cities
 
 ```http
-GET https://api.myquran.com/v2/sholat/kota/semua
+GET https://api.myquran.com/v3/sholat/kabkota/semua
 ```
 
 - **Max Response Size**: `2 MB` (`MyQuranClient.MAX_CITIES_RESPONSE_BYTES`)
@@ -29,25 +29,26 @@ GET https://api.myquran.com/v2/sholat/kota/semua
 ```json
 {
   "status": true,
+  "message": "success",
   "data": [
-    { "id": "1301", "lokasi": "KOTA JAKARTA" },
-    { "id": "1201", "lokasi": "KAB. BANDUNG" }
+    { "id": "58a2fc6ed39fd083f55d4182bf88826d", "lokasi": "KOTA JAKARTA" },
+    { "id": "c4ca4238a0b923820dcc509a6f75849b", "lokasi": "KAB. ACEH BARAT" }
   ]
 }
 ```
 
 - **Validation & Processing**:
-  - Entries with non-matching `id` (`^[a-zA-Z0-9_-]{1,32}$`) or blank `lokasi` are discarded.
+  - Entries with non-matching `id` (`^[a-zA-Z0-9_-]{1,64}$`) or blank `lokasi` are discarded.
   - Results are sorted alphabetically by `lokasi`.
 
 ### 1.2 Daily Prayer Schedule
 
 ```http
-GET https://api.myquran.com/v2/sholat/jadwal/{cityId}/{yyyy-MM-dd}
+GET https://api.myquran.com/v3/sholat/jadwal/{cityId}/{yyyy-MM-dd}
 ```
 
 - **Path Parameter Validation**:
-  - `cityId`: `^[a-zA-Z0-9_-]{1,32}$`
+  - `cityId`: `^[a-zA-Z0-9_-]{1,64}$` (32-char hex IDs in v3)
   - `isoDate`: `^\d{4}-\d{2}-\d{2}$` and valid calendar `LocalDate`
 - **Max Response Size**: `256 KB` (`MyQuranClient.MAX_SCHEDULE_RESPONSE_BYTES`)
 - **Expected Response**:
@@ -55,36 +56,39 @@ GET https://api.myquran.com/v2/sholat/jadwal/{cityId}/{yyyy-MM-dd}
 ```json
 {
   "status": true,
+  "message": "success",
   "data": {
-    "id": "1301",
-    "lokasi": "KOTA JAKARTA",
-    "daerah": "DKI JAKARTA",
+    "id": "58a2fc6ed39fd083f55d4182bf88826d",
+    "kabko": "KOTA JAKARTA",
+    "prov": "DKI JAKARTA",
     "jadwal": {
-      "tanggal": "Senin, 28/12/2026",
-      "date": "2026-12-28",
-      "imsak": "04:05",
-      "subuh": "04:15",
-      "terbit": "05:35",
-      "dhuha": "06:00",
-      "dzuhur": "11:55",
-      "ashar": "15:20",
-      "maghrib": "18:05",
-      "isya": "19:20"
+      "2026-12-28": {
+        "tanggal": "Senin, 28/12/2026",
+        "imsak": "04:07",
+        "subuh": "04:17",
+        "terbit": "05:36",
+        "dhuha": "06:05",
+        "dzuhur": "11:58",
+        "ashar": "15:24",
+        "maghrib": "18:12",
+        "isya": "19:27"
+      }
     }
   }
 }
 ```
 
 - **Validation & Parsing**:
-  - All 13 fields are required and non-blank.
+  - Extracts `data.kabko` (city name), `data.prov` (province/region), and the dated entry under `data.jadwal[isoDate]`.
   - All 8 time fields must parse as `H:mm` or `H:mm:ss` (`PrayerTimeUtils.parseClock`) before the payload is accepted into memory or cache.
   - `today` and `tomorrow` are fetched concurrently via `PrayerScheduleRepository`. If `tomorrow` fails transiently, an existing valid `tomorrow` cache for the same city/date is preserved.
+  - **Legacy v2 Migration**: Users upgrading from older plugin versions with numeric v2 city IDs (e.g., `"1301"`) are automatically migrated to their matching v3 hex ID (Jakarta `"1301"` maps directly to `"58a2fc6ed39fd083f55d4182bf88826d"`; other cities resolve by matching `lokasi` against `/v3/sholat/kabkota/semua`).
 
 ---
 
 ## 2. Indonesian Timezone Resolution (`IndonesianTimeZones`)
 
-myQuran returns wall-clock times in the selected city's local timezone. The plugin resolves `data.daerah` (province) to an IANA `ZoneId`:
+myQuran returns wall-clock times in the selected city's local timezone. The plugin resolves `data.prov` (province) to an IANA `ZoneId`:
 
 | Zone | IANA ID | Matched Provinces / Keywords |
 | :--- | :--- | :--- |
@@ -142,7 +146,7 @@ myQuran returns wall-clock times in the selected city's local timezone. The plug
 ### 4.4 Persistent XML Storage
 
 - **User Preferences (`jadwalShalat.xml`, roamable)**:
-  - `cityId` (default `"1301"`), `cityName` (default `"KOTA JAKARTA"`), `cityRegion` (default `"DKI JAKARTA"`)
+  - `cityId` (default `"58a2fc6ed39fd083f55d4182bf88826d"`), `cityName` (default `"KOTA JAKARTA"`), `cityRegion` (default `"DKI JAKARTA"`)
   - `showCityName`, `compactStatusBar`, `showImsakAndDhuha`, `showHijriDate`
   - `remindersEnabled`, `reminderOffsetsText` (default `"15, 10, 5"`), `notifyOnTime`
 - **Schedule Cache (`jadwalShalatCache.xml`, `RoamingType.DISABLED`)**:

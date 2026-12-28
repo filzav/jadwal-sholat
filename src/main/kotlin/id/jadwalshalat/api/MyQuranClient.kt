@@ -1,68 +1,128 @@
 package id.jadwalshalat.api
 
+import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.intellij.openapi.progress.ProgressIndicator
+import com.intellij.util.io.HttpRequests
 import id.jadwalshalat.model.City
 import id.jadwalshalat.model.DailySchedule
+import id.jadwalshalat.util.PrayerTimeUtils
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.net.HttpURLConnection
 import java.net.URI
-import java.net.URLEncoder
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
 import java.nio.charset.StandardCharsets
-import java.time.Duration
+import java.time.LocalDate
 
 /**
  * Client for myQuran v2, which publishes Kementerian Agama RI (Bimas Islam) schedules.
- * Same source used by Aditya Putra Pratama's VS Code Sholat Reminder.
+ * Uses IntelliJ Platform's HttpRequests so IDE proxy settings, trusted certificates,
+ * and ProgressIndicator cancellation are respected.
  */
 object MyQuranClient {
     private const val BASE_URL = "https://api.myquran.com/v2"
-    private val http = HttpClient.newBuilder()
-        .connectTimeout(Duration.ofSeconds(15))
-        .followRedirects(HttpClient.Redirect.NORMAL)
-        .build()
+    private const val ALLOWED_HOST = "api.myquran.com"
+    private const val CONNECT_TIMEOUT_MILLIS = 15_000
+    private const val READ_TIMEOUT_MILLIS = 20_000
+    private const val USER_AGENT = "JadwalShalat-AndroidStudio/1.0"
+    internal const val MAX_CITIES_RESPONSE_BYTES = 2 * 1024 * 1024
+    internal const val MAX_SCHEDULE_RESPONSE_BYTES = 256 * 1024
+
+    private val CITY_ID_REGEX = Regex("^[a-zA-Z0-9_-]{1,32}$")
+    private val ISO_DATE_REGEX = Regex("^\\d{4}-\\d{2}-\\d{2}$")
+
+    private val citiesLock = Any()
 
     @Volatile
     private var cachedCities: List<City>? = null
 
-    fun fetchCities(): List<City> {
+    fun fetchCities(indicator: ProgressIndicator? = null): List<City> {
         cachedCities?.takeIf { it.isNotEmpty() }?.let { return it }
-        val root = getJson("$BASE_URL/sholat/kota/semua")
-        if (root.get("status")?.asBoolean != true) {
+        indicator?.checkCanceled()
+        synchronized(citiesLock) {
+            cachedCities?.takeIf { it.isNotEmpty() }?.let { return it }
+            indicator?.checkCanceled()
+            val body = httpGet("$BASE_URL/sholat/kota/semua", MAX_CITIES_RESPONSE_BYTES, indicator)
+            val cities = parseCitiesPayload(body)
+            if (cities.isNotEmpty()) {
+                cachedCities = cities
+            }
+            return cities
+        }
+    }
+
+    fun fetchSchedule(
+        cityId: String,
+        isoDate: String,
+        indicator: ProgressIndicator? = null,
+    ): DailySchedule {
+        val validatedCityId = validateCityId(cityId)
+        val validatedDate = validateIsoDate(isoDate)
+        val url = "$BASE_URL/sholat/jadwal/$validatedCityId/$validatedDate"
+        val body = httpGet(url, MAX_SCHEDULE_RESPONSE_BYTES, indicator)
+        return parseSchedulePayload(body)
+    }
+
+    internal fun validateCityId(rawCityId: String): String {
+        val trimmed = rawCityId.trim()
+        if (!CITY_ID_REGEX.matches(trimmed)) {
+            throw IllegalArgumentException("Invalid city ID format")
+        }
+        return trimmed
+    }
+
+    internal fun validateIsoDate(rawIsoDate: String): String {
+        val trimmed = rawIsoDate.trim()
+        if (!ISO_DATE_REGEX.matches(trimmed)) {
+            throw IllegalArgumentException("Invalid schedule date format")
+        }
+        runCatching { LocalDate.parse(trimmed) }
+            .getOrElse { throw IllegalArgumentException("Invalid schedule calendar date", it) }
+        return trimmed
+    }
+
+    internal fun isAllowedRedirectUri(uri: URI): Boolean {
+        if (!uri.scheme.equals("https", ignoreCase = true)) {
+            return false
+        }
+        val host = uri.host?.lowercase() ?: return false
+        return host == ALLOWED_HOST || host.endsWith(".myquran.com")
+    }
+
+    internal fun parseCitiesPayload(json: String): List<City> {
+        val root = parseJsonObject(json)
+        if (root.get("status")?.takeIf { it.isJsonPrimitive }?.asBoolean != true) {
             throw IllegalStateException("myQuran returned an unsuccessful city list response")
         }
         val data = root.get("data")?.takeIf { it.isJsonArray }?.asJsonArray
             ?: throw IllegalStateException("myQuran returned an invalid city list payload")
-        val cities = data.mapNotNull { element ->
+        return data.mapNotNull { element ->
             if (!element.isJsonObject) return@mapNotNull null
             val obj = element.asJsonObject
-            val id = obj.get("id")?.takeIf { !it.isJsonNull }?.asString?.trim() ?: return@mapNotNull null
-            val lokasi = obj.get("lokasi")?.takeIf { !it.isJsonNull }?.asString?.trim() ?: return@mapNotNull null
+            val id = obj.get("id")?.takeIf { it.isJsonPrimitive }?.asString?.trim() ?: return@mapNotNull null
+            val lokasi = obj.get("lokasi")?.takeIf { it.isJsonPrimitive }?.asString?.trim() ?: return@mapNotNull null
+            if (!CITY_ID_REGEX.matches(id) || lokasi.isEmpty()) {
+                return@mapNotNull null
+            }
             City(id = id, lokasi = lokasi)
         }.sortedBy { it.lokasi }
-        if (cities.isNotEmpty()) {
-            cachedCities = cities
-        }
-        return cities
     }
 
-    fun fetchSchedule(cityId: String, isoDate: String): DailySchedule {
-        val encodedCityId = URLEncoder.encode(cityId.trim(), StandardCharsets.UTF_8).replace("+", "%20")
-        val encodedDate = URLEncoder.encode(isoDate.trim(), StandardCharsets.UTF_8).replace("+", "%20")
-        val root = getJson("$BASE_URL/sholat/jadwal/$encodedCityId/$encodedDate")
-        if (root.get("status")?.asBoolean != true) {
+    internal fun parseSchedulePayload(json: String): DailySchedule {
+        val root = parseJsonObject(json)
+        if (root.get("status")?.takeIf { it.isJsonPrimitive }?.asBoolean != true) {
             throw IllegalStateException("myQuran returned an unsuccessful schedule response")
         }
         val data = root.get("data")?.takeIf { it.isJsonObject }?.asJsonObject
             ?: throw IllegalStateException("myQuran returned an invalid schedule payload")
         val jadwal = data.get("jadwal")?.takeIf { it.isJsonObject }?.asJsonObject
             ?: throw IllegalStateException("myQuran returned a missing jadwal object")
-        return DailySchedule(
-            cityId = data.requiredString("id"),
+        val schedule = DailySchedule(
+            cityId = validateCityId(data.requiredString("id")),
             cityName = data.requiredString("lokasi"),
             region = data.requiredString("daerah"),
             dateLabel = jadwal.requiredString("tanggal"),
-            isoDate = jadwal.requiredString("date"),
+            isoDate = validateIsoDate(jadwal.requiredString("date")),
             imsak = jadwal.requiredString("imsak"),
             subuh = jadwal.requiredString("subuh"),
             terbit = jadwal.requiredString("terbit"),
@@ -72,32 +132,74 @@ object MyQuranClient {
             maghrib = jadwal.requiredString("maghrib"),
             isya = jadwal.requiredString("isya"),
         )
+        if (!PrayerTimeUtils.isValidSchedule(schedule)) {
+            throw IllegalStateException("myQuran returned malformed prayer times")
+        }
+        return schedule
     }
 
-    private fun com.google.gson.JsonObject.requiredString(key: String): String {
-        return get(key)?.takeIf { !it.isJsonNull }?.asString?.trim()?.takeIf { it.isNotEmpty() }
+    internal fun readBoundedString(
+        input: InputStream,
+        maxBytes: Int,
+        indicator: ProgressIndicator? = null,
+    ): String {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        var total = 0
+        while (true) {
+            indicator?.checkCanceled()
+            val read = input.read(buffer)
+            if (read == -1) break
+            total += read
+            if (total > maxBytes) {
+                throw IllegalStateException("Response from myQuran exceeded size limit")
+            }
+            out.write(buffer, 0, read)
+        }
+        return out.toString(StandardCharsets.UTF_8)
+    }
+
+    private fun parseJsonObject(json: String): JsonObject {
+        val element = JsonParser.parseString(json)
+        if (!element.isJsonObject) {
+            throw IllegalStateException("Expected JSON object from myQuran")
+        }
+        return element.asJsonObject
+    }
+
+    private fun JsonObject.requiredString(key: String): String {
+        return get(key)?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.takeIf { it.isNotEmpty() }
             ?: throw IllegalStateException("myQuran response is missing required field '$key'")
     }
 
-    private fun getJson(url: String) = JsonParser.parseString(httpGet(url)).let { element ->
-        if (!element.isJsonObject) {
-            throw IllegalStateException("Expected JSON object from $url")
-        }
-        element.asJsonObject
-    }
-
-    private fun httpGet(url: String): String {
-        val request = HttpRequest.newBuilder()
-            .uri(URI.create(url))
-            .timeout(Duration.ofSeconds(20))
-            .header("Accept", "application/json")
-            .header("User-Agent", "JadwalShalat-AndroidStudio/1.0")
-            .GET()
-            .build()
-        val response = http.send(request, HttpResponse.BodyHandlers.ofString())
-        if (response.statusCode() !in 200..299) {
-            throw IllegalStateException("HTTP ${response.statusCode()} from $url")
-        }
-        return response.body()
+    private fun httpGet(
+        url: String,
+        maxBytes: Int,
+        indicator: ProgressIndicator?,
+    ): String {
+        indicator?.checkCanceled()
+        return HttpRequests.request(url)
+            .accept("application/json")
+            .userAgent(USER_AGENT)
+            .connectTimeout(CONNECT_TIMEOUT_MILLIS)
+            .readTimeout(READ_TIMEOUT_MILLIS)
+            .forceHttps(true)
+            .connect { request ->
+                indicator?.checkCanceled()
+                val conn = request.connection
+                if (conn is HttpURLConnection) {
+                    val finalUri = conn.url.toURI()
+                    if (!isAllowedRedirectUri(finalUri)) {
+                        throw IllegalStateException("Blocked unexpected redirect to host '${finalUri.host}'")
+                    }
+                    val contentLength = conn.contentLengthLong
+                    if (contentLength > maxBytes) {
+                        throw IllegalStateException("Response from myQuran exceeded size limit")
+                    }
+                }
+                request.inputStream.use { input ->
+                    readBoundedString(input, maxBytes, indicator)
+                }
+            }
     }
 }

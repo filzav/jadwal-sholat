@@ -36,8 +36,11 @@ class PrayerStatusBarWidgetFactory : StatusBarWidgetFactory {
 class PrayerStatusBarWidget(
     private val project: Project,
 ) : StatusBarWidget, StatusBarWidget.TextPresentation {
+    @Volatile
     private var statusBar: StatusBar? = null
     private val connection = ApplicationManager.getApplication().messageBus.connect(this)
+    private var lastText: String? = null
+    private var lastTooltip: String? = null
 
     override fun ID(): String = ID
 
@@ -45,9 +48,9 @@ class PrayerStatusBarWidget(
 
     override fun getAlignment(): Float = Component.CENTER_ALIGNMENT
 
-    override fun getText(): String = PrayerCoordinator.getInstance().statusText
+    override fun getText(): String = PrayerCoordinator.getInstance().uiSnapshot.statusText
 
-    override fun getTooltipText(): String = PrayerCoordinator.getInstance().tooltipText
+    override fun getTooltipText(): String = PrayerCoordinator.getInstance().uiSnapshot.tooltipText
 
     override fun getClickConsumer(): Consumer<MouseEvent> {
         return Consumer {
@@ -62,9 +65,20 @@ class PrayerStatusBarWidget(
         PrayerCoordinator.getInstance().ensureStarted()
         connection.subscribe(
             PrayerScheduleListener.TOPIC,
-            PrayerScheduleListener { this.statusBar?.updateWidget(ID()) },
+            PrayerScheduleListener { updateIfChanged() },
         )
-        statusBar.updateWidget(ID())
+        updateIfChanged()
+    }
+
+    private fun updateIfChanged() {
+        val bar = statusBar ?: return
+        val snapshot = PrayerCoordinator.getInstance().uiSnapshot
+        if (snapshot.statusText == lastText && snapshot.tooltipText == lastTooltip) {
+            return
+        }
+        lastText = snapshot.statusText
+        lastTooltip = snapshot.tooltipText
+        bar.updateWidget(ID())
     }
 
     override fun dispose() {

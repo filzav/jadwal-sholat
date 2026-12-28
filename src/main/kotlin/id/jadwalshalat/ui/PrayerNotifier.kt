@@ -64,8 +64,8 @@ object PrayerNotifier {
         toolWindowManager.getToolWindowBalloon(TOOL_WINDOW_ID)?.hide()
 
         val html = "<div style='padding:2px 4px;'>" +
-            "<b>${escape(title)}</b><br>" +
-            "<span style='margin-top:4px;'>${escape(content)}</span>" +
+            "<div><b>${escape(title)}</b></div>" +
+            "<div style='margin-top:4px;'>${escape(content)}</div>" +
             "</div>"
 
         toolWindowManager.notifyByBalloon(
@@ -93,7 +93,7 @@ object PrayerNotifier {
     ) {
         NotificationGroupManager.getInstance()
             .getNotificationGroup(TOOL_WINDOW_ID)
-            ?.createNotification(title, content, type)
+            ?.createNotification(escape(title), escape(content), type)
             ?.setImportant(true)
             ?.notify(project)
     }

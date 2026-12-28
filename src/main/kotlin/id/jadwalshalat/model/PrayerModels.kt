@@ -1,5 +1,10 @@
 package id.jadwalshalat.model
 
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.ZoneId
+
 data class City(
     val id: String,
     val lokasi: String,
@@ -44,6 +49,32 @@ data class DailySchedule(
     }
 }
 
+data class ScheduledPrayer(
+    val baseName: String,
+    val displayName: String,
+    val timeText: String,
+    val localTime: LocalTime,
+    val dateTime: LocalDateTime,
+)
+
+data class ParsedSchedule(
+    val schedule: DailySchedule,
+    val date: LocalDate,
+    val zoneId: ZoneId,
+    val zoneShortLabel: String,
+    val prayers: List<ScheduledPrayer>,
+    val displayBasic: List<ScheduledPrayer>,
+    val displayExtended: List<ScheduledPrayer>,
+    val subuhDateTime: LocalDateTime,
+    val isyaTime: LocalTime,
+    val hijriLabel: String?,
+    val fingerprint: String,
+) {
+    fun displayEntries(includeImsakAndDhuha: Boolean): List<ScheduledPrayer> {
+        return if (includeImsakAndDhuha) displayExtended else displayBasic
+    }
+}
+
 data class PrayerTime(
     val name: String,
     val time: String,
@@ -63,8 +94,9 @@ object PrayerName {
 data class NextPrayer(
     val name: String,
     val time: String,
-    val target: java.time.LocalDateTime,
+    val target: LocalDateTime,
     val remainingMillis: Long,
+    val zoneId: ZoneId = ZoneId.systemDefault(),
 )
 
 data class Countdown(

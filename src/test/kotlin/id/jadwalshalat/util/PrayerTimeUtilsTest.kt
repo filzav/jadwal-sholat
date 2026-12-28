@@ -4,6 +4,8 @@ import id.jadwalshalat.model.DailySchedule
 import id.jadwalshalat.model.PrayerName
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -43,6 +45,14 @@ class PrayerTimeUtilsTest {
             previousRemainingMillis = 20 * 60_000L,
         )
         assertEquals(5, offset)
+    }
+
+    @Test
+    fun `remainingMinutesForNotification caps stale crossed offset to actual remaining minutes`() {
+        assertEquals(15, PrayerTimeUtils.remainingMinutesForNotification(14 * 60_000L + 59_000L, 15))
+        assertEquals(5, PrayerTimeUtils.remainingMinutesForNotification(4 * 60_000L + 59_000L, 5))
+        assertEquals(2, PrayerTimeUtils.remainingMinutesForNotification(80_000L, 5))
+        assertEquals(1, PrayerTimeUtils.remainingMinutesForNotification(30_000L, 5))
     }
 
     @Test
@@ -112,10 +122,54 @@ class PrayerTimeUtilsTest {
     }
 
     @Test
-    fun `hijriDateLabel formats Hijri date cleanly`() {
+    fun `hijriDateLabel formats Hijri date cleanly and handles out-of-range dates safely`() {
         val label = PrayerTimeUtils.hijriDateLabel(LocalDate.of(2026, 12, 18))
         assertTrue(label.endsWith(" H"))
         assertTrue(label.contains("1448"))
+
+        assertNull(PrayerTimeUtils.hijriDateLabelOrNull(LocalDate.of(1700, 1, 1)))
+        assertEquals("", PrayerTimeUtils.hijriDateLabel(LocalDate.of(2300, 1, 1)))
+    }
+
+    @Test
+    fun `zoneIdForRegion maps Indonesian provinces to WIB, WITA, and WIT`() {
+        assertEquals(PrayerTimeUtils.ZONE_WIB, PrayerTimeUtils.zoneIdForRegion("DKI JAKARTA"))
+        assertEquals(PrayerTimeUtils.ZONE_WIB, PrayerTimeUtils.zoneIdForRegion("JAWA BARAT"))
+        assertEquals(PrayerTimeUtils.ZONE_WIB, PrayerTimeUtils.zoneIdForRegion("KALIMANTAN BARAT"))
+        assertEquals(PrayerTimeUtils.ZONE_WIB, PrayerTimeUtils.zoneIdForRegion("KALIMANTAN TENGAH"))
+        assertEquals(PrayerTimeUtils.ZONE_WIB, PrayerTimeUtils.zoneIdForRegion("KEPULAUAN BANGKA BELITUNG"))
+        assertEquals(PrayerTimeUtils.ZONE_WIB, PrayerTimeUtils.zoneIdForRegion(null))
+
+        assertEquals(PrayerTimeUtils.ZONE_WITA, PrayerTimeUtils.zoneIdForRegion("BALI"))
+        assertEquals(PrayerTimeUtils.ZONE_WITA, PrayerTimeUtils.zoneIdForRegion("SULAWESI SELATAN"))
+        assertEquals(PrayerTimeUtils.ZONE_WITA, PrayerTimeUtils.zoneIdForRegion("GORONTALO"))
+        assertEquals(PrayerTimeUtils.ZONE_WITA, PrayerTimeUtils.zoneIdForRegion("KALIMANTAN TIMUR"))
+        assertEquals(PrayerTimeUtils.ZONE_WITA, PrayerTimeUtils.zoneIdForRegion("KALIMANTAN SELATAN"))
+        assertEquals(PrayerTimeUtils.ZONE_WITA, PrayerTimeUtils.zoneIdForRegion("KALIMANTAN UTARA"))
+        assertEquals(PrayerTimeUtils.ZONE_WITA, PrayerTimeUtils.zoneIdForRegion("NUSA TENGGARA TIMUR"))
+
+        assertEquals(PrayerTimeUtils.ZONE_WIT, PrayerTimeUtils.zoneIdForRegion("PAPUA"))
+        assertEquals(PrayerTimeUtils.ZONE_WIT, PrayerTimeUtils.zoneIdForRegion("PAPUA BARAT DAYA"))
+        assertEquals(PrayerTimeUtils.ZONE_WIT, PrayerTimeUtils.zoneIdForRegion("MALUKU UTARA"))
+
+        assertEquals("WIB", PrayerTimeUtils.zoneShortLabel(PrayerTimeUtils.ZONE_WIB))
+        assertEquals("WITA", PrayerTimeUtils.zoneShortLabel(PrayerTimeUtils.ZONE_WITA))
+        assertEquals("WIT", PrayerTimeUtils.zoneShortLabel(PrayerTimeUtils.ZONE_WIT))
+    }
+
+    @Test
+    fun `parseSchedule validates times and detects fingerprint updates`() {
+        val parsed = PrayerTimeUtils.parseSchedule(sampleSchedule)
+        assertNotNull(parsed)
+        assertEquals("WIB", parsed?.zoneShortLabel)
+
+        val changedTime = PrayerTimeUtils.parseSchedule(sampleSchedule.copy(maghrib = "18:06"))
+        assertNotNull(changedTime)
+        assertNotEquals(parsed?.fingerprint, changedTime?.fingerprint)
+
+        assertNull(PrayerTimeUtils.parseSchedule(sampleSchedule.copy(subuh = "--:--")))
+        assertNull(PrayerTimeUtils.parseSchedule(sampleSchedule.copy(isoDate = "not-a-date")))
+        assertFalse(PrayerTimeUtils.isValidSchedule(sampleSchedule.copy(cityName = "   ")))
     }
 
     @Test

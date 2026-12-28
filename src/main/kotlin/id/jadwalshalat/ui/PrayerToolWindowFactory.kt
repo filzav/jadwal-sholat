@@ -1,9 +1,11 @@
 package id.jadwalshalat.ui
 
+import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.text.StringUtil
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowFactory
 import com.intellij.ui.JBColor
@@ -15,15 +17,17 @@ import com.intellij.ui.dsl.builder.panel
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import id.jadwalshalat.JadwalShalatBundle
-import id.jadwalshalat.model.DailySchedule
 import id.jadwalshalat.model.NextPrayer
+import id.jadwalshalat.model.ParsedSchedule
 import id.jadwalshalat.service.PrayerCoordinator
 import id.jadwalshalat.service.PrayerScheduleListener
+import id.jadwalshalat.service.PrayerUiSnapshot
 import id.jadwalshalat.settings.JadwalShalatSettings
 import id.jadwalshalat.util.PrayerTimeUtils
 import java.awt.BorderLayout
 import java.awt.Font
-import java.time.LocalDate
+import java.awt.event.HierarchyEvent
+import java.awt.event.HierarchyListener
 import java.time.LocalDateTime
 import javax.swing.JComponent
 import javax.swing.JLabel
@@ -50,46 +54,83 @@ class PrayerToolWindowFactory : ToolWindowFactory, DumbAware {
     }
 }
 
-private class PrayerSchedulePanel : JPanel(BorderLayout()), com.intellij.openapi.Disposable {
+private class PrayerSchedulePanel : JPanel(BorderLayout()), Disposable {
     private val body = JPanel(BorderLayout())
     private val connection = ApplicationManager.getApplication().messageBus.connect(this)
+
+    @Volatile
     private var disposed = false
+    private var registeredVisible = false
     private var renderedStructureKey: String? = null
     private var nextCountdownLabel: JBLabel? = null
     private var nextProgressBar: JProgressBar? = null
     private var nextTimeLabel: JLabel? = null
+    private var lastHighlightColor: JBColor? = null
+
+    private val visibilityListener = HierarchyListener { event ->
+        if ((event.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong()) != 0L) {
+            syncVisibility()
+        }
+    }
 
     init {
         border = JBUI.Borders.empty(12)
         add(JBScrollPane(body), BorderLayout.CENTER)
+        addHierarchyListener(visibilityListener)
         PrayerCoordinator.getInstance().ensureStarted()
-        updateView()
+        syncVisibility()
         connection.subscribe(PrayerScheduleListener.TOPIC, PrayerScheduleListener { updateView() })
+    }
+
+    private fun syncVisibility() {
+        if (disposed) return
+        val visibleNow = isShowing
+        if (visibleNow != registeredVisible) {
+            registeredVisible = visibleNow
+            val coordinator = PrayerCoordinator.getInstance()
+            if (visibleNow) {
+                coordinator.registerPanelVisible()
+                updateView()
+            } else {
+                coordinator.unregisterPanelVisible()
+            }
+        }
     }
 
     private fun updateView() {
         val app = ApplicationManager.getApplication() ?: return
         val runUpdate = {
-            if (!disposed) {
-                val coordinator = PrayerCoordinator.getInstance()
-                val schedule = coordinator.todaySchedule
-                val next = coordinator.nextPrayer
-                val now = LocalDateTime.now()
-                val structureKey = buildStructureKey(coordinator, schedule, next, now)
+            if (!disposed && isShowing) {
+                val snapshot = PrayerCoordinator.getInstance().uiSnapshot
+                val parsed = snapshot.parsedToday
+                val next = snapshot.nextPrayer
+                val now = if (parsed != null) LocalDateTime.now(parsed.zoneId) else LocalDateTime.now()
+                val structureKey = buildStructureKey(snapshot, parsed, next, now)
 
                 if (structureKey != renderedStructureKey) {
                     renderedStructureKey = structureKey
                     nextCountdownLabel = null
                     nextProgressBar = null
                     nextTimeLabel = null
+                    lastHighlightColor = null
                     body.removeAll()
-                    body.add(createContent(coordinator, schedule, next, now), BorderLayout.NORTH)
+                    body.add(createContent(snapshot, parsed, next, now), BorderLayout.NORTH)
                     body.revalidate()
                     body.repaint()
-                } else if (schedule != null && next != null) {
-                    nextCountdownLabel?.text = formatNextComment(next)
-                    nextProgressBar?.value = PrayerTimeUtils.prayerProgressPercent(schedule, next, now)
-                    nextTimeLabel?.foreground = highlightColor(next.remainingMillis)
+                } else if (parsed != null && next != null) {
+                    val countdownText = formatNextComment(next)
+                    if (nextCountdownLabel?.text != countdownText) {
+                        nextCountdownLabel?.text = countdownText
+                    }
+                    val progress = PrayerTimeUtils.prayerProgressPercent(parsed, next, now)
+                    if (nextProgressBar?.value != progress) {
+                        nextProgressBar?.value = progress
+                    }
+                    val color = highlightColor(next.remainingMillis)
+                    if (color !== lastHighlightColor) {
+                        lastHighlightColor = color
+                        nextTimeLabel?.foreground = color
+                    }
                 }
             }
         }
@@ -101,79 +142,91 @@ private class PrayerSchedulePanel : JPanel(BorderLayout()), com.intellij.openapi
     }
 
     private fun buildStructureKey(
-        coordinator: PrayerCoordinator,
-        schedule: DailySchedule?,
+        snapshot: PrayerUiSnapshot,
+        parsed: ParsedSchedule?,
         next: NextPrayer?,
         now: LocalDateTime,
     ): String {
         val settings = JadwalShalatSettings.getInstance()
-        if (schedule == null) {
-            return "loading|${coordinator.statusText}"
+        if (parsed == null) {
+            return "loading|${snapshot.statusText}"
         }
-        val scheduleDate = runCatching { LocalDate.parse(schedule.isoDate) }.getOrDefault(now.toLocalDate())
-        val passedCount = schedule.displayTimes(settings.showImsakAndDhuha).count { prayer ->
-            LocalDateTime.of(scheduleDate, PrayerTimeUtils.parseClock(prayer.time)).isBefore(now)
+        val passedCount = parsed.displayEntries(settings.showImsakAndDhuha).count { prayer ->
+            prayer.dateTime.isBefore(now)
         }
         val nextKey = next?.let { "${it.target.toLocalDate()}|${it.name}|${it.time}" } ?: "none"
-        return "${schedule.cityId}|${schedule.isoDate}|$nextKey|$passedCount|" +
+        return "${parsed.fingerprint}|$nextKey|$passedCount|" +
             "${settings.showImsakAndDhuha}|${settings.showHijriDate}|${settings.remindersEnabled}"
     }
 
     private fun formatNextComment(prayer: NextPrayer): String {
-        return "Next: ${prayer.name} ${prayer.time} · ${PrayerTimeUtils.countdown(prayer.remainingMillis)}"
+        return JadwalShalatBundle.message(
+            "toolwindow.next",
+            prayer.name,
+            prayer.time,
+            PrayerTimeUtils.countdown(prayer.remainingMillis).toString(),
+        )
     }
 
     private fun highlightColor(remainingMillis: Long): JBColor {
         return when {
-            remainingMillis <= 5 * 60_000L -> JBColor(0xDC2626, 0xF87171)
-            remainingMillis <= 15 * 60_000L -> JBColor(0xB45309, 0xFBBF24)
-            else -> JBColor(0x0B6E4F, 0x6EE7B7)
+            remainingMillis <= 5 * 60_000L -> COLOR_URGENT
+            remainingMillis <= 15 * 60_000L -> COLOR_SOON
+            else -> COLOR_NORMAL
         }
     }
 
     private fun createContent(
-        coordinator: PrayerCoordinator,
-        schedule: DailySchedule?,
+        snapshot: PrayerUiSnapshot,
+        parsed: ParsedSchedule?,
         next: NextPrayer?,
         now: LocalDateTime,
     ): JComponent {
-        if (schedule == null) {
-            return JBLabel(coordinator.statusText, SwingConstants.LEFT)
+        if (parsed == null) {
+            return JBLabel(snapshot.statusText, SwingConstants.LEFT).apply {
+                putClientProperty("html.disable", true)
+            }
         }
 
+        val schedule = parsed.schedule
         val settings = JadwalShalatSettings.getInstance()
-        val scheduleDate = runCatching { LocalDate.parse(schedule.isoDate) }.getOrDefault(now.toLocalDate())
-        val isNextToday = next != null && next.target.toLocalDate().toString() == schedule.isoDate
+        val isNextToday = next != null && next.target.toLocalDate() == parsed.date
+        val escape = StringUtil::escapeXmlEntities
 
         return panel {
             row {
-                label("${JadwalShalatBundle.message("toolwindow.city")}: ${schedule.cityName}")
+                val cityLabel = label("${JadwalShalatBundle.message("toolwindow.city")}: ${schedule.cityName}")
                     .bold()
                     .align(AlignX.FILL)
+                    .component
+                cityLabel.putClientProperty("html.disable", true)
             }
             row {
-                comment("${schedule.region} · ${schedule.dateLabel}")
+                comment(
+                    "${escape(schedule.region)} · ${escape(schedule.dateLabel)} (${escape(parsed.zoneShortLabel)})",
+                )
             }
             if (settings.showHijriDate) {
-                row {
-                    comment(PrayerTimeUtils.hijriDateLabel(scheduleDate))
+                parsed.hijriLabel?.takeIf { it.isNotEmpty() }?.let { hijri ->
+                    row {
+                        comment(escape(hijri))
+                    }
                 }
             }
             separator()
-            schedule.displayTimes(settings.showImsakAndDhuha).forEach { prayer ->
-                val label = PrayerTimeUtils.displayName(prayer.name, scheduleDate)
-                val isNext = isNextToday &&
-                    (next.name == label || next.name.startsWith(prayer.name)) &&
-                    next.time == prayer.time
-                val prayerDateTime = LocalDateTime.of(scheduleDate, PrayerTimeUtils.parseClock(prayer.time))
-                val isPassed = !isNext && prayerDateTime.isBefore(now)
+            parsed.displayEntries(settings.showImsakAndDhuha).forEach { prayer ->
+                val isNext = isNextToday && next.name == prayer.displayName && next.time == prayer.timeText
+                val isPassed = !isNext && prayer.dateTime.isBefore(now)
 
-                row(label) {
-                    val timeLabel = label(prayer.time).component
+                row(prayer.displayName) {
+                    val timeLabel = label(prayer.timeText).component
+                    timeLabel.putClientProperty("html.disable", true)
                     if (isNext) {
+                        val color = highlightColor(next.remainingMillis)
                         timeLabel.font = timeLabel.font.deriveFont(Font.BOLD)
-                        timeLabel.foreground = highlightColor(next.remainingMillis)
+                        timeLabel.foreground = color
                         nextTimeLabel = timeLabel
+                        lastHighlightColor = color
                     } else if (isPassed) {
                         timeLabel.foreground = UIUtil.getContextHelpForeground()
                     }
@@ -183,13 +236,14 @@ private class PrayerSchedulePanel : JPanel(BorderLayout()), com.intellij.openapi
             next?.let { prayer ->
                 row {
                     val countdownLabel = JBLabel(formatNextComment(prayer)).apply {
+                        putClientProperty("html.disable", true)
                         foreground = UIUtil.getContextHelpForeground()
                     }
                     nextCountdownLabel = cell(countdownLabel).component
                 }
                 row {
                     val bar = JProgressBar(0, 100).apply {
-                        value = PrayerTimeUtils.prayerProgressPercent(schedule, prayer, now)
+                        value = PrayerTimeUtils.prayerProgressPercent(parsed, prayer, now)
                         isStringPainted = false
                     }
                     nextProgressBar = cell(bar).align(AlignX.FILL).component
@@ -197,19 +251,31 @@ private class PrayerSchedulePanel : JPanel(BorderLayout()), com.intellij.openapi
             }
             if (!settings.remindersEnabled) {
                 row {
-                    comment("🔕 ${JadwalShalatBundle.message("toolwindow.muted")}")
+                    comment("🔕 ${escape(JadwalShalatBundle.message("toolwindow.muted"))}")
                 }
             }
             row {
-                comment(JadwalShalatBundle.message("toolwindow.source"))
+                comment(escape(JadwalShalatBundle.message("toolwindow.source")))
             }
         }
     }
 
     override fun dispose() {
         disposed = true
+        removeHierarchyListener(visibilityListener)
+        if (registeredVisible) {
+            registeredVisible = false
+            PrayerCoordinator.getInstance().unregisterPanelVisible()
+        }
         nextCountdownLabel = null
         nextProgressBar = null
         nextTimeLabel = null
+        lastHighlightColor = null
+    }
+
+    companion object {
+        private val COLOR_URGENT = JBColor(0xDC2626, 0xF87171)
+        private val COLOR_SOON = JBColor(0xB45309, 0xFBBF24)
+        private val COLOR_NORMAL = JBColor(0x0B6E4F, 0x6EE7B7)
     }
 }

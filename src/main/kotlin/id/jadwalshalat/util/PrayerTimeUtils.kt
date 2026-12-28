@@ -3,11 +3,14 @@ package id.jadwalshalat.util
 import id.jadwalshalat.model.Countdown
 import id.jadwalshalat.model.DailySchedule
 import id.jadwalshalat.model.NextPrayer
+import id.jadwalshalat.model.ParsedSchedule
 import id.jadwalshalat.model.PrayerName
+import id.jadwalshalat.model.ScheduledPrayer
 import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
+import java.time.ZoneId
 import java.time.chrono.HijrahDate
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoField
@@ -15,9 +18,14 @@ import kotlin.math.ceil
 
 object PrayerTimeUtils {
     val REMINDER_OFFSETS_MINUTES = listOf(15, 10, 5)
+    val ZONE_WIB: ZoneId = ZoneId.of("Asia/Jakarta")
+    val ZONE_WITA: ZoneId = ZoneId.of("Asia/Makassar")
+    val ZONE_WIT: ZoneId = ZoneId.of("Asia/Jayapura")
+
     private val TIME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("H:mm")
     private val TIME_WITH_SECONDS_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("H:mm:ss")
     private val DATE_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd")
+    private val BALI_WORD_REGEX = Regex("\\bBALI\\b")
     private val HIJRI_MONTHS = listOf(
         "Muharram",
         "Safar",
@@ -33,9 +41,55 @@ object PrayerTimeUtils {
         "Zulhijjah",
     )
 
-    fun todayIso(date: LocalDate = LocalDate.now()): String = date.format(DATE_FORMAT)
+    private val WIT_KEYWORDS = listOf(
+        "PAPUA",
+        "MALUKU",
+        "MALUT",
+    )
 
-    fun tomorrowIso(date: LocalDate = LocalDate.now()): String = date.plusDays(1).format(DATE_FORMAT)
+    private val WITA_KEYWORDS = listOf(
+        "NUSA TENGGARA",
+        "NTB",
+        "NTT",
+        "SULAWESI",
+        "GORONTALO",
+        "SULUT",
+        "SULTENG",
+        "SULSEL",
+        "SULTRA",
+        "SULBAR",
+        "KALIMANTAN SELATAN",
+        "KALIMANTAN TIMUR",
+        "KALIMANTAN UTARA",
+        "KALSEL",
+        "KALTIM",
+        "KALTARA",
+    )
+
+    fun zoneIdForRegion(region: String?): ZoneId {
+        val normalized = region.orEmpty().trim().uppercase()
+        if (normalized.isEmpty()) {
+            return ZONE_WIB
+        }
+        if (WIT_KEYWORDS.any { normalized.contains(it) }) {
+            return ZONE_WIT
+        }
+        if (WITA_KEYWORDS.any { normalized.contains(it) } || BALI_WORD_REGEX.containsMatchIn(normalized)) {
+            return ZONE_WITA
+        }
+        return ZONE_WIB
+    }
+
+    fun zoneShortLabel(zoneId: ZoneId): String = when (zoneId) {
+        ZONE_WIT -> "WIT"
+        ZONE_WITA -> "WITA"
+        ZONE_WIB -> "WIB"
+        else -> zoneId.id
+    }
+
+    fun todayIso(date: LocalDate = LocalDate.now(ZONE_WIB)): String = date.format(DATE_FORMAT)
+
+    fun tomorrowIso(date: LocalDate = LocalDate.now(ZONE_WIB)): String = date.plusDays(1).format(DATE_FORMAT)
 
     fun parseClock(time: String): LocalTime {
         val trimmed = time.trim()
@@ -44,6 +98,88 @@ object PrayerTimeUtils {
         } else {
             LocalTime.parse(trimmed, TIME_FORMAT)
         }
+    }
+
+    fun isValidSchedule(schedule: DailySchedule): Boolean = parseSchedule(schedule) != null
+
+    fun parseSchedule(schedule: DailySchedule): ParsedSchedule? {
+        val fields = listOf<String?>(
+            schedule.cityId,
+            schedule.cityName,
+            schedule.region,
+            schedule.dateLabel,
+            schedule.isoDate,
+            schedule.imsak,
+            schedule.subuh,
+            schedule.terbit,
+            schedule.dhuha,
+            schedule.dzuhur,
+            schedule.ashar,
+            schedule.maghrib,
+            schedule.isya,
+        )
+        if (fields.any { it.isNullOrBlank() }) {
+            return null
+        }
+
+        return runCatching {
+            val date = LocalDate.parse(schedule.isoDate.trim(), DATE_FORMAT)
+            val zoneId = zoneIdForRegion(schedule.region)
+
+            fun entry(name: String, rawTime: String): ScheduledPrayer {
+                val trimmed = rawTime.trim()
+                val localTime = parseClock(trimmed)
+                return ScheduledPrayer(
+                    baseName = name,
+                    displayName = displayName(name, date),
+                    timeText = trimmed,
+                    localTime = localTime,
+                    dateTime = LocalDateTime.of(date, localTime),
+                )
+            }
+
+            val imsak = entry(PrayerName.IMSAK, schedule.imsak)
+            val subuh = entry(PrayerName.SUBUH, schedule.subuh)
+            val terbit = entry(PrayerName.TERBIT, schedule.terbit)
+            val dhuha = entry(PrayerName.DHUHA, schedule.dhuha)
+            val dzuhur = entry(PrayerName.DZUHUR, schedule.dzuhur)
+            val ashar = entry(PrayerName.ASHAR, schedule.ashar)
+            val maghrib = entry(PrayerName.MAGHRIB, schedule.maghrib)
+            val isya = entry(PrayerName.ISYA, schedule.isya)
+
+            val prayers = listOf(subuh, dzuhur, ashar, maghrib, isya)
+            val displayBasic = listOf(subuh, terbit, dzuhur, ashar, maghrib, isya)
+            val displayExtended = listOf(imsak, subuh, terbit, dhuha, dzuhur, ashar, maghrib, isya)
+            val fingerprint = listOf(
+                schedule.cityId,
+                schedule.cityName,
+                schedule.region,
+                schedule.dateLabel,
+                schedule.isoDate,
+                imsak.timeText,
+                subuh.timeText,
+                terbit.timeText,
+                dhuha.timeText,
+                dzuhur.timeText,
+                ashar.timeText,
+                maghrib.timeText,
+                isya.timeText,
+            ).joinToString("|")
+
+            ParsedSchedule(
+                schedule = schedule,
+                date = date,
+                zoneId = zoneId,
+                zoneShortLabel = zoneShortLabel(zoneId),
+                prayers = prayers,
+                displayBasic = displayBasic,
+                displayExtended = displayExtended,
+                subuhDateTime = subuh.dateTime,
+                isyaTime = isya.localTime,
+                hijriLabel = hijriDateLabelOrNull(date),
+                fingerprint = fingerprint,
+            )
+        }.getOrNull()
     }
 
     fun hasValidReminderOffsets(raw: String?): Boolean {
@@ -57,12 +193,18 @@ object PrayerTimeUtils {
         }
     }
 
-    fun hijriDateLabel(date: LocalDate = LocalDate.now()): String {
-        val hijri = HijrahDate.from(date)
-        val day = hijri.get(ChronoField.DAY_OF_MONTH)
-        val monthIndex = (hijri.get(ChronoField.MONTH_OF_YEAR) - 1).coerceIn(0, HIJRI_MONTHS.lastIndex)
-        val year = hijri.get(ChronoField.YEAR)
-        return "$day ${HIJRI_MONTHS[monthIndex]} $year H"
+    fun hijriDateLabelOrNull(date: LocalDate = LocalDate.now(ZONE_WIB)): String? {
+        return runCatching {
+            val hijri = HijrahDate.from(date)
+            val day = hijri.get(ChronoField.DAY_OF_MONTH)
+            val monthIndex = (hijri.get(ChronoField.MONTH_OF_YEAR) - 1).coerceIn(0, HIJRI_MONTHS.lastIndex)
+            val year = hijri.get(ChronoField.YEAR)
+            "$day ${HIJRI_MONTHS[monthIndex]} $year H"
+        }.getOrNull()
+    }
+
+    fun hijriDateLabel(date: LocalDate = LocalDate.now(ZONE_WIB)): String {
+        return hijriDateLabelOrNull(date).orEmpty()
     }
 
     fun countdown(remainingMillis: Long): Countdown {
@@ -86,6 +228,11 @@ object PrayerTimeUtils {
         } else {
             "${minutes}m"
         }
+    }
+
+    fun remainingMinutesForNotification(remainingMillis: Long, crossedOffsetMinutes: Int): Int {
+        val actualMinutes = ceil(remainingMillis.coerceAtLeast(1L) / 60_000.0).toInt().coerceAtLeast(1)
+        return minOf(crossedOffsetMinutes, actualMinutes)
     }
 
     fun parseReminderOffsets(raw: String?): List<Int> {
@@ -133,10 +280,30 @@ object PrayerTimeUtils {
     }
 
     fun prayerProgressPercent(
+        parsed: ParsedSchedule,
+        next: NextPrayer,
+        now: LocalDateTime = LocalDateTime.now(parsed.zoneId),
+    ): Int {
+        val nextIndex = parsed.prayers.indexOfFirst { it.dateTime == next.target }
+        val windowStart = when {
+            nextIndex > 0 -> parsed.prayers[nextIndex - 1].dateTime
+            nextIndex == 0 -> LocalDateTime.of(parsed.date.minusDays(1), parsed.isyaTime)
+            else -> LocalDateTime.of(parsed.date, parsed.isyaTime)
+        }
+        val totalMillis = Duration.between(windowStart, next.target).toMillis().coerceAtLeast(1L)
+        val elapsedMillis = Duration.between(windowStart, now).toMillis().coerceIn(0L, totalMillis)
+        return ((elapsedMillis * 100L) / totalMillis).toInt().coerceIn(0, 100)
+    }
+
+    fun prayerProgressPercent(
         schedule: DailySchedule,
         next: NextPrayer,
-        now: LocalDateTime = LocalDateTime.now(),
+        now: LocalDateTime = LocalDateTime.now(zoneIdForRegion(schedule.region)),
     ): Int {
+        val parsed = parseSchedule(schedule)
+        if (parsed != null) {
+            return prayerProgressPercent(parsed, next, now)
+        }
         val scheduleDate = runCatching { LocalDate.parse(schedule.isoDate) }.getOrDefault(now.toLocalDate())
         val times = schedule.prayerTimes().map { LocalDateTime.of(scheduleDate, parseClock(it.time)) }
         val nextIndex = times.indexOfFirst { it == next.target }
@@ -154,15 +321,38 @@ object PrayerTimeUtils {
         return "$isoDate|$prayerName|$offsetMinutes"
     }
 
-    fun displayName(prayerName: String, date: LocalDate = LocalDate.now()): String {
+    fun displayName(prayerName: String, date: LocalDate = LocalDate.now(ZONE_WIB)): String {
         if (prayerName == PrayerName.DZUHUR && date.dayOfWeek.value == 5) {
             return "${PrayerName.DZUHUR} (Jumu'ah)"
         }
         return prayerName
     }
 
-    fun nextPrayer(schedule: DailySchedule, now: LocalDateTime = LocalDateTime.now()): NextPrayer? {
+    fun nextPrayer(parsed: ParsedSchedule, now: LocalDateTime = LocalDateTime.now(parsed.zoneId)): NextPrayer? {
+        for (prayer in parsed.prayers) {
+            if (!prayer.dateTime.isBefore(now)) {
+                return NextPrayer(
+                    name = prayer.displayName,
+                    time = prayer.timeText,
+                    target = prayer.dateTime,
+                    remainingMillis = Duration.between(now, prayer.dateTime).toMillis(),
+                    zoneId = parsed.zoneId,
+                )
+            }
+        }
+        return null
+    }
+
+    fun nextPrayer(
+        schedule: DailySchedule,
+        now: LocalDateTime = LocalDateTime.now(zoneIdForRegion(schedule.region)),
+    ): NextPrayer? {
+        val parsed = parseSchedule(schedule)
+        if (parsed != null) {
+            return nextPrayer(parsed, now)
+        }
         val scheduleDate = runCatching { LocalDate.parse(schedule.isoDate) }.getOrDefault(now.toLocalDate())
+        val zoneId = zoneIdForRegion(schedule.region)
         for (prayer in schedule.prayerTimes()) {
             val target = LocalDateTime.of(scheduleDate, parseClock(prayer.time))
             if (!target.isBefore(now)) {
@@ -171,6 +361,7 @@ object PrayerTimeUtils {
                     time = prayer.time,
                     target = target,
                     remainingMillis = Duration.between(now, target).toMillis(),
+                    zoneId = zoneId,
                 )
             }
         }

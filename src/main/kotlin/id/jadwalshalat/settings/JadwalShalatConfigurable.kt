@@ -2,6 +2,7 @@ package id.jadwalshalat.settings
 
 import com.intellij.openapi.options.BoundConfigurable
 import com.intellij.openapi.ui.DialogPanel
+import com.intellij.ui.components.JBTextField
 import com.intellij.ui.dsl.builder.bindSelected
 import com.intellij.ui.dsl.builder.bindText
 import com.intellij.ui.dsl.builder.panel
@@ -14,18 +15,25 @@ import javax.swing.JLabel
 class JadwalShalatConfigurable : BoundConfigurable(JadwalShalatBundle.message("plugin.name")) {
     private val settings = JadwalShalatSettings.getInstance()
     private var cityLabel: JLabel? = null
+    private var reminderOffsetsField: JBTextField? = null
+    private var pendingCityId: String = settings.cityId
+    private var pendingCityName: String = settings.cityName
 
     override fun createPanel(): DialogPanel {
         return panel {
             row(JadwalShalatBundle.message("settings.city")) {
-                cityLabel = label(settings.cityName).component
+                cityLabel = label(pendingCityName).component.apply {
+                    putClientProperty("html.disable", true)
+                }
                 button(JadwalShalatBundle.message("settings.search")) {
-                    SearchCityAction.searchAndApply(null) { city ->
-                        cityLabel?.text = city.lokasi
+                    SearchCityAction.pickCity(project = null, anchorComponent = cityLabel) { city ->
+                        pendingCityId = city.id
+                        pendingCityName = city.lokasi
+                        cityLabel?.text = pendingCityName
                     }
                 }
             }
-            group("Display") {
+            group(JadwalShalatBundle.message("settings.group.display")) {
                 row {
                     checkBox(JadwalShalatBundle.message("settings.showCity"))
                         .bindSelected(settings::showCityName)
@@ -43,13 +51,13 @@ class JadwalShalatConfigurable : BoundConfigurable(JadwalShalatBundle.message("p
                         .bindSelected(settings::showHijriDate)
                 }
             }
-            group("Reminders") {
+            group(JadwalShalatBundle.message("settings.group.reminders")) {
                 row {
                     checkBox(JadwalShalatBundle.message("settings.remindersEnabled"))
                         .bindSelected(settings::remindersEnabled)
                 }
                 row(JadwalShalatBundle.message("settings.reminderOffsets")) {
-                    textField()
+                    reminderOffsetsField = textField()
                         .bindText(settings::reminderOffsetsText)
                         .validationOnApply { field ->
                             if (!PrayerTimeUtils.hasValidReminderOffsets(field.text)) {
@@ -58,6 +66,7 @@ class JadwalShalatConfigurable : BoundConfigurable(JadwalShalatBundle.message("p
                                 null
                             }
                         }
+                        .component
                 }
                 row {
                     checkBox(JadwalShalatBundle.message("settings.notifyOnTime"))
@@ -73,17 +82,32 @@ class JadwalShalatConfigurable : BoundConfigurable(JadwalShalatBundle.message("p
         }
     }
 
+    override fun isModified(): Boolean {
+        return super.isModified() || pendingCityId != settings.cityId
+    }
+
     override fun apply() {
         super.apply()
-        settings.reminderOffsetsText = PrayerTimeUtils
+        val normalizedOffsets = PrayerTimeUtils
             .parseReminderOffsets(settings.reminderOffsetsText)
             .joinToString(", ")
+        settings.reminderOffsetsText = normalizedOffsets
+        reminderOffsetsField?.text = normalizedOffsets
+
+        val cityChanged = pendingCityId != settings.cityId
+        val coordinator = PrayerCoordinator.getInstance()
+        if (cityChanged) {
+            coordinator.changeCity(pendingCityId, pendingCityName)
+        } else {
+            coordinator.refreshDisplay()
+        }
         cityLabel?.text = settings.cityName
-        PrayerCoordinator.getInstance().refreshDisplay()
     }
 
     override fun reset() {
         super.reset()
-        cityLabel?.text = settings.cityName
+        pendingCityId = settings.cityId
+        pendingCityName = settings.cityName
+        cityLabel?.text = pendingCityName
     }
 }

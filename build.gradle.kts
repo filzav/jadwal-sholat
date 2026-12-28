@@ -1,4 +1,5 @@
 import org.jetbrains.intellij.platform.gradle.extensions.intellijPlatform
+import java.util.Properties
 
 plugins {
     kotlin("jvm") version "2.3.21"
@@ -18,8 +19,12 @@ repositories {
 
 dependencies {
     intellijPlatform {
-        val localPath = providers.gradleProperty("localIdePath")
-        val localFile = localPath.orNull?.let { file(it) }
+        val localPath = providers.gradleProperty("localIdePath").orElse(
+            providers.fileContents(layout.projectDirectory.file("local.properties")).asText.map { content ->
+                Properties().apply { load(content.reader()) }.getProperty("localIdePath").orEmpty().trim()
+            },
+        )
+        val localFile = localPath.orNull?.takeIf { it.isNotBlank() }?.let { file(it) }
         if (localFile != null && localFile.exists()) {
             local(localFile)
         } else {

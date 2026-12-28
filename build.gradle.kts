@@ -1,0 +1,52 @@
+import org.jetbrains.intellij.platform.gradle.extensions.intellijPlatform
+
+plugins {
+    kotlin("jvm") version "2.3.21"
+    id("org.jetbrains.intellij.platform") version "2.16.0"
+}
+
+group = providers.gradleProperty("pluginGroup").get()
+version = providers.gradleProperty("pluginVersion").get()
+
+repositories {
+    mavenCentral()
+    intellijPlatform {
+        defaultRepositories()
+        androidStudioInstallers()
+    }
+}
+
+dependencies {
+    intellijPlatform {
+        val localPath = providers.gradleProperty("localIdePath")
+        val localFile = localPath.orNull?.let { file(it) }
+        if (localFile != null && localFile.exists()) {
+            local(localFile)
+        } else {
+            androidStudio(providers.gradleProperty("platformVersion"))
+        }
+    }
+    testImplementation("junit:junit:4.13.2")
+}
+
+kotlin {
+    jvmToolchain(21)
+}
+
+intellijPlatform {
+    pluginConfiguration {
+        id = "id.jadwalshalat"
+        name = providers.gradleProperty("pluginName")
+        version = providers.gradleProperty("pluginVersion")
+        ideaVersion {
+            sinceBuild = providers.gradleProperty("pluginSinceBuild")
+            untilBuild = providers.gradleProperty("pluginUntilBuild")
+        }
+    }
+}
+
+tasks {
+    wrapper {
+        gradleVersion = "9.0.0"
+    }
+}

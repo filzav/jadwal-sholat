@@ -1,0 +1,72 @@
+<idea-plugin>
+    <id>id.jadwalshalat</id>
+    <name>Jadwal Shalat</name>
+    <vendor url="https://api.myquran.com">Jadwal Shalat</vendor>
+    <description><![CDATA[
+        Prayer schedule for Indonesian cities using Kementerian Agama RI data (via myQuran API).
+        Shows a status-bar countdown and notifies 15, 10, and 5 minutes before each prayer, plus when the prayer time starts.
+    ]]></description>
+    <change-notes><![CDATA[
+        <ul>
+            <li>Initial release for Android Studio.</li>
+            <li>Search Indonesian cities and load today's Kemenag schedule.</li>
+            <li>Notifications at 15, 10, and 5 minutes before each prayer, and when the prayer time starts.</li>
+        </ul>
+    ]]></change-notes>
+
+    <depends>com.intellij.modules.platform</depends>
+
+    <resource-bundle>messages.JadwalShalatBundle</resource-bundle>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <applicationService serviceImplementation="id.jadwalshalat.settings.JadwalShalatSettings"/>
+        <postStartupActivity implementation="id.jadwalshalat.JadwalShalatStartupActivity"/>
+        <applicationConfigurable
+                parentId="tools"
+                instance="id.jadwalshalat.settings.JadwalShalatConfigurable"
+                id="id.jadwalshalat.settings"
+                displayName="Jadwal Shalat"/>
+        <statusBarWidgetFactory
+                id="JadwalShalat"
+                implementation="id.jadwalshalat.ui.PrayerStatusBarWidgetFactory"/>
+        <toolWindow
+                id="Jadwal Shalat"
+                anchor="right"
+                icon="id.jadwalshalat.JadwalShalatIcons.ToolWindow"
+                factoryClass="id.jadwalshalat.ui.PrayerToolWindowFactory"/>
+        <notificationGroup
+                id="Jadwal Shalat"
+                displayType="STICKY_BALLOON"/>
+    </extensions>
+
+    <actions>
+        <group id="id.jadwalshalat.Actions" text="Jadwal Shalat" popup="true">
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+            <action id="id.jadwalshalat.SearchCity"
+                    class="id.jadwalshalat.actions.SearchCityAction"
+                    icon="AllIcons.Actions.Find"
+                    text="Jadwal Shalat: Search Indonesian City"
+                    description="Search and select an Indonesian city for Kemenag prayer times"/>
+            <action id="id.jadwalshalat.Refresh"
+                    class="id.jadwalshalat.actions.RefreshScheduleAction"
+                    icon="AllIcons.Actions.Refresh"
+                    text="Jadwal Shalat: Refresh Schedule"
+                    description="Reload today's prayer schedule"/>
+            <action id="id.jadwalshalat.ToggleCityName"
+                    class="id.jadwalshalat.actions.ToggleCityNameAction"
+                    icon="AllIcons.Actions.Show"
+                    text="Jadwal Shalat: Toggle City Name"
+                    description="Show or hide the city name in the status bar"/>
+            <action id="id.jadwalshalat.ToggleReminders"
+                    class="id.jadwalshalat.actions.ToggleRemindersAction"
+                    icon="AllIcons.Toolwindows.Notifications"
+                    text="Jadwal Shalat: Mute/Unmute Reminders"
+                    description="Enable or mute prayer time sidebar notifications"/>
+            <action id="id.jadwalshalat.PreviewReminder"
+                    class="id.jadwalshalat.actions.PreviewReminderAction"
+                    icon="AllIcons.General.Balloon"
+                    text="Jadwal Shalat: Preview Reminder Popup"
+                    description="Show a sample prayer-time reminder popup"/>
+        </group>
+    </actions>
+</idea-plugin>

@@ -9,7 +9,7 @@ import com.intellij.ui.content.ContentFactory
 
 class PrayerToolWindowFactory : ToolWindowFactory, DumbAware {
     override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
-        val panel = PrayerSchedulePanel()
+        val panel = PrayerSchedulePanel(project)
         val content = ContentFactory.getInstance().createContent(panel, "", false)
         content.setDisposer(panel)
         toolWindow.contentManager.addContent(content)

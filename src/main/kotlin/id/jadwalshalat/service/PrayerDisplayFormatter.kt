@@ -63,15 +63,17 @@ internal class PrayerDisplayFormatter {
             }
         }
         val source = escape(JadwalShalatBundle.message("toolwindow.source"))
+        val hint = escape(JadwalShalatBundle.message("tooltip.clickToChange"))
         return buildString {
             append("<html>")
             append("<b>").append(escape(schedule.cityName)).append(" · ").append(escape(schedule.region)).append("</b><br>")
             append(dateText).append("<br><br>")
-            append("<table cellspacing='0' cellpadding='0'>").append(rows).append("</table><br>")
+            append("<table cellspacing='0' cellpadding='1'>").append(rows).append("</table><br>")
             append(source)
             if (!settings.remindersEnabled) {
                 append("<br><i>").append(escape(JadwalShalatBundle.message("toolwindow.muted"))).append("</i>")
             }
+            append("<br><span style='color:gray;'>").append(hint).append("</span>")
             append("</html>")
         }
     }

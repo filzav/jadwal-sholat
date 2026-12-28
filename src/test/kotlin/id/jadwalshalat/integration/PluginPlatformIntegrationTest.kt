@@ -7,21 +7,27 @@ import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.testFramework.TestActionEvent
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import com.sun.net.httpserver.HttpServer
+import id.jadwalshalat.JadwalShalatBundle
 import id.jadwalshalat.actions.ToggleCityNameAction
 import id.jadwalshalat.actions.ToggleRemindersAction
 import id.jadwalshalat.api.MyQuranClient
+import id.jadwalshalat.model.DailySchedule
 import id.jadwalshalat.service.PrayerCoordinator
+import id.jadwalshalat.service.PrayerUiSnapshot
 import id.jadwalshalat.settings.JadwalShalatCache
 import id.jadwalshalat.settings.JadwalShalatConfigurable
 import id.jadwalshalat.settings.JadwalShalatSettings
+import id.jadwalshalat.ui.PrayerSchedulePanel
 import id.jadwalshalat.ui.PrayerStatusBarWidget
 import id.jadwalshalat.ui.PrayerStatusBarWidgetFactory
+import id.jadwalshalat.util.PrayerTimeUtils
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import java.net.InetSocketAddress
 import java.nio.charset.StandardCharsets
+import java.time.LocalDateTime
 
 class PluginPlatformIntegrationTest : BasePlatformTestCase() {
     private var server: HttpServer? = null
@@ -109,6 +115,70 @@ class PluginPlatformIntegrationTest : BasePlatformTestCase() {
             assertNotNull(widget.getText())
         } finally {
             scope.cancel()
+        }
+    }
+
+    fun testPrayerSchedulePanelRendersLoadingErrorAndScheduleStatesResponsively() {
+        val panel = PrayerSchedulePanel(project)
+        try {
+            assertTrue("Panel must track viewport width to avoid horizontal overflow", panel.tracksViewportWidthForTest())
+
+            val now = LocalDateTime.of(2026, 12, 28, 11, 30, 0)
+            // 1. Loading state
+            panel.renderSnapshotForTest(
+                PrayerUiSnapshot(statusText = JadwalShalatBundle.message("status.loading")),
+                now,
+            )
+
+            // 2. Error state
+            panel.renderSnapshotForTest(
+                PrayerUiSnapshot(statusText = JadwalShalatBundle.message("status.error")),
+                now,
+            )
+
+            // 3. Loaded schedule with muted banner + Hero card + schedule rows
+            val settings = JadwalShalatSettings.getInstance()
+            settings.remindersEnabled = false
+            settings.showImsakAndDhuha = true
+            val schedule = DailySchedule(
+                cityId = "1301",
+                cityName = "KOTA JAKARTA",
+                region = "DKI JAKARTA",
+                dateLabel = "Senin, 28/12/2026",
+                isoDate = "2026-12-28",
+                imsak = "04:05",
+                subuh = "04:15",
+                terbit = "05:35",
+                dhuha = "06:00",
+                dzuhur = "11:55",
+                ashar = "15:20",
+                maghrib = "18:05",
+                isya = "19:20",
+            )
+            val parsed = PrayerTimeUtils.parseSchedule(schedule)!!
+            val next = PrayerTimeUtils.nextPrayer(parsed, now)!!
+            panel.renderSnapshotForTest(
+                PrayerUiSnapshot(
+                    parsedToday = parsed,
+                    nextPrayer = next,
+                    statusText = "🕌 KOTA JAKARTA · Dzuhur 11:55 · 00:25:00",
+                    tooltipText = "<html>ok</html>",
+                ),
+                now,
+            )
+
+            // 4. Subsequent dynamic tick updates metrics in-place cleanly
+            panel.renderSnapshotForTest(
+                PrayerUiSnapshot(
+                    parsedToday = parsed,
+                    nextPrayer = next.copy(remainingMillis = 4 * 60_000L),
+                    statusText = "🕌 KOTA JAKARTA · Dzuhur 11:55 · 00:04:00",
+                    tooltipText = "<html>ok</html>",
+                ),
+                now.plusMinutes(21),
+            )
+        } finally {
+            panel.dispose()
         }
     }
 

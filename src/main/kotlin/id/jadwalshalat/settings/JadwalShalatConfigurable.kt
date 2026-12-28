@@ -1,14 +1,21 @@
 package id.jadwalshalat.settings
 
+import com.intellij.notification.NotificationType
 import com.intellij.openapi.options.BoundConfigurable
 import com.intellij.openapi.ui.DialogPanel
+import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.components.JBTextField
+import com.intellij.ui.dsl.builder.Cell
 import com.intellij.ui.dsl.builder.bindSelected
 import com.intellij.ui.dsl.builder.bindText
 import com.intellij.ui.dsl.builder.panel
+import com.intellij.ui.dsl.builder.selected
+import com.intellij.util.ui.JBFont
 import id.jadwalshalat.JadwalShalatBundle
 import id.jadwalshalat.actions.SearchCityAction
+import id.jadwalshalat.model.PrayerName
 import id.jadwalshalat.service.PrayerCoordinator
+import id.jadwalshalat.ui.PrayerNotifier
 import id.jadwalshalat.util.PrayerTimeUtils
 import javax.swing.JLabel
 
@@ -24,6 +31,7 @@ class JadwalShalatConfigurable : BoundConfigurable(JadwalShalatBundle.message("p
             row(JadwalShalatBundle.message("settings.city")) {
                 cityLabel = label(pendingCityName).component.apply {
                     putClientProperty("html.disable", true)
+                    font = JBFont.label().asBold()
                 }
                 button(JadwalShalatBundle.message("settings.search")) {
                     SearchCityAction.pickCity(project = null, anchorComponent = cityLabel) { city ->
@@ -52,25 +60,36 @@ class JadwalShalatConfigurable : BoundConfigurable(JadwalShalatBundle.message("p
                 }
             }
             group(JadwalShalatBundle.message("settings.group.reminders")) {
+                lateinit var remindersEnabledCheckBox: Cell<JBCheckBox>
                 row {
-                    checkBox(JadwalShalatBundle.message("settings.remindersEnabled"))
+                    remindersEnabledCheckBox = checkBox(JadwalShalatBundle.message("settings.remindersEnabled"))
                         .bindSelected(settings::remindersEnabled)
                 }
                 row(JadwalShalatBundle.message("settings.reminderOffsets")) {
                     reminderOffsetsField = textField()
                         .bindText(settings::reminderOffsetsText)
-                        .validationOnApply { field ->
-                            if (!PrayerTimeUtils.hasValidReminderOffsets(field.text)) {
-                                error(JadwalShalatBundle.message("settings.reminderOffsets.invalid"))
-                            } else {
-                                null
-                            }
-                        }
+                        .enabledIf(remindersEnabledCheckBox.selected)
+                        .validationOnInput { field -> validateOffsets(field.text) }
+                        .validationOnApply { field -> validateOffsets(field.text) }
                         .component
                 }
                 row {
                     checkBox(JadwalShalatBundle.message("settings.notifyOnTime"))
                         .bindSelected(settings::notifyOnTime)
+                        .enabledIf(remindersEnabledCheckBox.selected)
+                }
+                row {
+                    button(JadwalShalatBundle.message("settings.preview")) {
+                        val next = PrayerCoordinator.getInstance().nextPrayer
+                        val name = next?.name ?: PrayerName.DZUHUR
+                        val time = next?.time ?: "12:00"
+                        PrayerNotifier.show(
+                            JadwalShalatBundle.message("notification.now.title"),
+                            JadwalShalatBundle.message("notification.now", name, time),
+                            NotificationType.WARNING,
+                            lingerMillis = 8_000,
+                        )
+                    }.enabledIf(remindersEnabledCheckBox.selected)
                 }
                 row {
                     comment(JadwalShalatBundle.message("settings.reminders"))
@@ -81,6 +100,13 @@ class JadwalShalatConfigurable : BoundConfigurable(JadwalShalatBundle.message("p
             }
         }
     }
+
+    private fun com.intellij.ui.layout.ValidationInfoBuilder.validateOffsets(text: String) =
+        if (!PrayerTimeUtils.hasValidReminderOffsets(text)) {
+            error(JadwalShalatBundle.message("settings.reminderOffsets.invalid"))
+        } else {
+            null
+        }
 
     override fun isModified(): Boolean {
         return super.isModified() || pendingCityId != settings.cityId

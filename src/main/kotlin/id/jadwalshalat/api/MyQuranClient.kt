@@ -25,10 +25,8 @@ object MyQuranClient {
     @Volatile
     private var cachedCities: List<City>? = null
 
-    fun fetchCities(forceRefresh: Boolean = false): List<City> {
-        if (!forceRefresh) {
-            cachedCities?.takeIf { it.isNotEmpty() }?.let { return it }
-        }
+    fun fetchCities(): List<City> {
+        cachedCities?.takeIf { it.isNotEmpty() }?.let { return it }
         val root = getJson("$BASE_URL/sholat/kota/semua")
         if (root.get("status")?.asBoolean != true) {
             throw IllegalStateException("myQuran returned an unsuccessful city list response")
@@ -46,26 +44,6 @@ object MyQuranClient {
             cachedCities = cities
         }
         return cities
-    }
-
-    fun searchCities(keyword: String): List<City> {
-        val trimmed = keyword.trim()
-        if (trimmed.isEmpty()) {
-            return emptyList()
-        }
-        val encoded = URLEncoder.encode(trimmed, StandardCharsets.UTF_8).replace("+", "%20")
-        val root = getJson("$BASE_URL/sholat/kota/cari/$encoded")
-        if (root.get("status")?.asBoolean != true) {
-            return emptyList()
-        }
-        val data = root.get("data")?.takeIf { it.isJsonArray }?.asJsonArray ?: return emptyList()
-        return data.mapNotNull { element ->
-            if (!element.isJsonObject) return@mapNotNull null
-            val obj = element.asJsonObject
-            val id = obj.get("id")?.takeIf { !it.isJsonNull }?.asString ?: return@mapNotNull null
-            val lokasi = obj.get("lokasi")?.takeIf { !it.isJsonNull }?.asString ?: return@mapNotNull null
-            City(id = id, lokasi = lokasi)
-        }
     }
 
     fun fetchSchedule(cityId: String, isoDate: String): DailySchedule {

@@ -32,10 +32,6 @@ class PrayerCoordinator : Disposable {
         private set
 
     @Volatile
-    var tomorrowSchedule: DailySchedule? = null
-        private set
-
-    @Volatile
     var nextPrayer: NextPrayer? = null
         private set
 
@@ -47,10 +43,6 @@ class PrayerCoordinator : Disposable {
     var tooltipText: String = JadwalShalatBundle.message("plugin.name")
         private set
 
-    @Volatile
-    var lastError: String? = null
-        private set
-
     private val gson = Gson()
     private val stateLock = Any()
     private val started = AtomicBoolean(false)
@@ -58,6 +50,8 @@ class PrayerCoordinator : Disposable {
     private val pendingForcedRefresh = AtomicBoolean(false)
     private val consecutiveFailures = AtomicInteger(0)
     private val shownReminders = ConcurrentHashMap.newKeySet<String>()
+    @Volatile
+    private var tomorrowSchedule: DailySchedule? = null
     @Volatile
     private var tickJob: ScheduledFuture<*>? = null
     @Volatile
@@ -102,7 +96,6 @@ class PrayerCoordinator : Disposable {
                 previousRemainingMillis = null
                 lastUpcoming = null
                 shownReminders.clear()
-                lastError = null
                 statusText = JadwalShalatBundle.message("status.loading")
                 tooltipText = cityName
             }
@@ -115,7 +108,7 @@ class PrayerCoordinator : Disposable {
         refreshAsync(force = true)
     }
 
-    fun refreshAsync(force: Boolean = true) {
+    private fun refreshAsync(force: Boolean = true) {
         if (!force) {
             val nowMillis = System.currentTimeMillis()
             if (nowMillis < nextAutoRefreshMillis) {
@@ -133,13 +126,11 @@ class PrayerCoordinator : Disposable {
         AppExecutorUtil.getAppExecutorService().execute {
             try {
                 loadSchedules()
-                lastError = null
                 consecutiveFailures.set(0)
                 nextAutoRefreshMillis = 0L
                 tick()
             } catch (error: Exception) {
                 LOG.warn("Failed to load prayer schedule", error)
-                lastError = error.message
                 val failures = consecutiveFailures.incrementAndGet()
                 val delayMillis = (INITIAL_RETRY_DELAY_MILLIS shl (failures - 1).coerceAtMost(4))
                     .coerceAtMost(MAX_RETRY_DELAY_MILLIS)
@@ -147,7 +138,7 @@ class PrayerCoordinator : Disposable {
                 synchronized(stateLock) {
                     if (todaySchedule == null) {
                         statusText = JadwalShalatBundle.message("status.error")
-                        tooltipText = lastError ?: statusText
+                        tooltipText = error.message ?: statusText
                     }
                 }
                 notifyListeners()
@@ -162,7 +153,6 @@ class PrayerCoordinator : Disposable {
 
     fun refreshSync() {
         loadSchedules()
-        lastError = null
         consecutiveFailures.set(0)
         nextAutoRefreshMillis = 0L
         tick()

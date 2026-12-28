@@ -49,7 +49,6 @@ Then in Android Studio: **Settings → Plugins → ⚙️ → Install Plugin fro
 
 ```
 GET https://api.myquran.com/v2/sholat/kota/semua
-GET https://api.myquran.com/v2/sholat/kota/cari/{keyword}
 GET https://api.myquran.com/v2/sholat/jadwal/{cityId}/{yyyy-MM-dd}
 ```
 

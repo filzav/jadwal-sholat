@@ -98,10 +98,6 @@ object PrayerTimeUtils {
         return parsed.ifEmpty { REMINDER_OFFSETS_MINUTES }
     }
 
-    fun remainingMinutesCeil(remainingMillis: Long): Int {
-        return ceil(remainingMillis / 60_000.0).toInt()
-    }
-
     /**
      * Fires when remaining time crosses an offset, or when the first tick lands
      * within two seconds of that offset. Skipped offsets are still delivered if

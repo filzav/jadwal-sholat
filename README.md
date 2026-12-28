@@ -1,73 +1,88 @@
 # Jadwal Shalat
 
-Android Studio plugin that shows Indonesian prayer times and reminds you before each prayer (default **15, 10, and 5 minutes**, configurable) and when the prayer time starts.
+Android Studio / IntelliJ Platform plugin that displays official Indonesian prayer times (**Kementerian Agama RI**) and sends configurable reminders before each prayer and when prayer time begins.
 
-Schedule data comes from **Kementerian Agama RI** through the [myQuran API](https://api.myquran.com/), the same source used by [Sholat Reminder](https://github.com/adityaputra11/sholat-reminder) for VS Code by Aditya Putra Pratama.
+Schedule data comes from **Bimas Islam / Kementerian Agama RI** via the [myQuran v2 API](https://api.myquran.com/), the same data source used by [Sholat Reminder](https://github.com/adityaputra11/sholat-reminder) for VS Code by Aditya Putra Pratama.
+
+---
 
 ## Features
 
-- Status-bar countdown to the next prayer (with optional compact mode)
-- Automatic Indonesian timezone handling (**WIB / WITA / WIT**) based on the selected city's province
-- Balloon notifications for configurable offsets (default **−15**, **−10**, **−5** minutes) and when the prayer starts
-- Tool window with today's Subuh, Terbit, Dzuhur (Jumu'ah on Fridays), Ashar, Maghrib, Isya, plus optional Imsak, Dhuha, and Hijri date
-- Search every kabupaten/kota published by Kemenag
-- Default city: **KOTA JAKARTA** (`1301`)
+- **Status-bar countdown** to the next prayer, with optional compact mode (hides seconds when > 15 minutes remain) and optional city name toggle
+- **Automatic Indonesian timezone handling (WIB / WITA / WIT)** derived from the selected city's province (`Asia/Jakarta`, `Asia/Makassar`, `Asia/Jayapura`)
+- **Configurable reminder notifications** (default **−15**, **−10**, **−5** minutes, customizable from 1 to 120 minutes) plus sticky on-time notifications when prayer starts
+- **Tool Window** with today's Subuh, Terbit, Dzuhur (*Jumu'ah* on Fridays), Ashar, Maghrib, Isya, live progress bar, plus optional Imsak, Dhuha, and Hijri date
+- **Fast city search** across all Indonesian kabupaten/kota published by Kemenag
+- **Offline resilience**: Non-roamable daily cache (`jadwalShalatCache.xml`), automatic midnight rollover, and exponential backoff retry
+- **IDE-native networking**: Respects Android Studio HTTP proxy, custom trusted CAs, and instant request cancellation
 
-Notifications cover Subuh, Dzuhur, Ashar, Maghrib, and Isya. Imsak, Terbit, and Dhuha are shown in the schedule only.
+> Notifications cover **Subuh, Dzuhur, Ashar, Maghrib, and Isya**. Imsak, Terbit, and Dhuha are displayed in the schedule only. Default city: **KOTA JAKARTA** (`1301`).
 
-## Commands
+---
 
-Open **Find Action** (`Ctrl+Shift+A` / `Cmd+Shift+A`) and run:
+## Architecture Overview
 
-| Action | What it does |
-| --- | --- |
-| `Jadwal Shalat: Search Indonesian City` | Pick a city (type to filter) |
-| `Jadwal Shalat: Refresh Schedule` | Reload today's times |
-| `Jadwal Shalat: Toggle City Name` | Show or hide the city on the status bar |
-| `Jadwal Shalat: Mute/Unmute Reminders` | Mute or unmute prayer time notifications |
-| `Jadwal Shalat: Preview Reminder Popup` | Show a sample reminder popup |
-
-Settings live under **Settings → Tools → Jadwal Shalat**.
-
-## Run from source
-
-Requirements: Android Studio 2025.1+ and JDK 21.
-
-Optionally point Gradle to your local Android Studio install via `local.properties` (ignored by Git):
-
-```properties
-# macOS
-localIdePath=/Applications/Android Studio.app/Contents
-
-# Windows
-# localIdePath=C:\\Program Files\\Android\\Android Studio
+```mermaid
+flowchart LR
+    UI["Status Bar & Tool Window (EDT)"] <-->|Atomic uiSnapshot & MessageBus| COORD["PrayerCoordinator"]
+    ACT["Actions & Settings"] --> COORD
+    COORD --> REPO["PrayerScheduleRepository"]
+    COORD --> TRACK["PrayerReminderTracker"]
+    COORD --> FMT["PrayerDisplayFormatter"]
+    REPO --> CLIENT["MyQuranClient (HttpRequests)"]
+    CLIENT -->|HTTPS| API["api.myquran.com (Kemenag RI)"]
+    COORD --> STORE["Settings + Non-Roamable Cache"]
 ```
 
-If `localIdePath` is not set, Gradle downloads the configured fallback `platformVersion` automatically.
+For full component diagrams, sequence flows, threading rules, and security invariants, see **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
+
+---
+
+## Documentation
+
+| Guide | Description |
+| :--- | :--- |
+| **[Architecture Guide](docs/ARCHITECTURE.md)** | Module breakdown, Mermaid component/sequence/tick diagrams, concurrency model, and security invariants |
+| **[API & Data Contracts](docs/API.md)** | myQuran v2 endpoints, JSON schemas, WIB/WITA/WIT mapping rules, retry backoff, and `plugin.xml` extension contracts |
+| **[Developer Setup & Testing](docs/SETUP.md)** | Cross-platform setup (Windows/macOS/Linux), `local.properties`, Gradle tasks, 49-test suite overview, and troubleshooting |
+
+---
+
+## Quick Start
+
+Requirements: **JDK 21** and **Android Studio 2025.1+** (optional if letting Gradle download the fallback IDE version).
 
 ```bash
+# Run all 49 unit, integration, and platform E2E tests
+./gradlew test
+
+# Launch sandbox Android Studio with the plugin installed
 ./gradlew runIde
-```
 
-That launches a sandbox Android Studio with the plugin installed.
-
-To build an installable zip:
-
-```bash
+# Build installable plugin zip (build/distributions/jadwal-shalat-1.0.2.zip)
 ./gradlew buildPlugin
 ```
 
-Then in Android Studio: **Settings → Plugins → ⚙️ → Install Plugin from Disk…** and choose `build/distributions/jadwal-shalat-1.0.2.zip`.
+On Windows PowerShell or to point to a local Android Studio install via `local.properties`, see **[docs/SETUP.md](docs/SETUP.md)**.
 
-## Data source
+---
 
-```
-GET https://api.myquran.com/v2/sholat/kota/semua
-GET https://api.myquran.com/v2/sholat/jadwal/{cityId}/{yyyy-MM-dd}
-```
+## Commands & Settings
 
-myQuran publishes the official Bimas Islam / Kemenag hisab for Indonesian cities. The plugin attributes that source in the tool window and settings.
+Open **Find Action** (`Ctrl+Shift+A` / `Cmd+Shift+A`) or **Tools → Jadwal Shalat**:
+
+| Action | Description |
+| :--- | :--- |
+| `Jadwal Shalat: Search Indonesian City` | Search and select a kabupaten/kota (type to filter) |
+| `Jadwal Shalat: Refresh Schedule` | Force-reload today's and tomorrow's schedule |
+| `Jadwal Shalat: Toggle City Name` | Show or hide the city name in the status bar |
+| `Jadwal Shalat: Mute/Unmute Reminders` | Enable or mute prayer-time notifications |
+| `Jadwal Shalat: Preview Reminder Popup` | Show a sample sticky reminder popup |
+
+Configure city, display options, and reminder offsets under **Settings → Tools → Jadwal Shalat**.
+
+---
 
 ## License
 
-MIT
+[MIT](LICENSE)

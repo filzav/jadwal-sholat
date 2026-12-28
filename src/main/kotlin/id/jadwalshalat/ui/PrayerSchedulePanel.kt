@@ -3,9 +3,6 @@ package id.jadwalshalat.ui
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.progress.ProgressIndicator
-import com.intellij.openapi.progress.ProgressManager
-import com.intellij.openapi.progress.Task
 import com.intellij.openapi.project.Project
 import com.intellij.ui.components.ActionLink
 import com.intellij.ui.components.JBLabel
@@ -24,20 +21,12 @@ import id.jadwalshalat.service.PrayerUiSnapshot
 import id.jadwalshalat.settings.JadwalShalatSettings
 import id.jadwalshalat.util.PrayerTimeUtils
 import java.awt.BorderLayout
-import java.awt.Color
 import java.awt.Component
-import java.awt.Cursor
 import java.awt.Dimension
 import java.awt.FlowLayout
-import java.awt.Graphics
-import java.awt.Graphics2D
-import java.awt.Rectangle
-import java.awt.RenderingHints
 import java.awt.event.HierarchyEvent
 import java.awt.event.HierarchyListener
-import java.awt.event.MouseAdapter
-import java.awt.event.MouseEvent
-import java.awt.geom.RoundRectangle2D
+import java.time.LocalDate
 import java.time.LocalDateTime
 import javax.swing.Box
 import javax.swing.BoxLayout
@@ -46,12 +35,23 @@ import javax.swing.JComponent
 import javax.swing.JLabel
 import javax.swing.JPanel
 import javax.swing.ScrollPaneConstants
-import javax.swing.Scrollable
 import javax.swing.SwingConstants
 
 internal class PrayerSchedulePanel(
     private val project: Project? = null,
 ) : JPanel(BorderLayout()), Disposable {
+    private data class StructureSignature(
+        val statusTextWhenEmpty: String?,
+        val scheduleFingerprint: String?,
+        val nextDate: LocalDate?,
+        val nextName: String?,
+        val nextTime: String?,
+        val passedCount: Int,
+        val showImsakAndDhuha: Boolean,
+        val showHijriDate: Boolean,
+        val remindersEnabled: Boolean,
+    )
+
     private val viewportHost = ResponsiveVerticalPanel()
     private val scrollPane = JBScrollPane(
         viewportHost,
@@ -63,7 +63,7 @@ internal class PrayerSchedulePanel(
     @Volatile
     private var disposed = false
     private var registeredVisible = false
-    private var renderedStructureKey: String? = null
+    private var renderedSignature: StructureSignature? = null
 
     private var heroCard: RoundedCardPanel? = null
     private var heroUrgencyBadge: PillBadgeLabel? = null
@@ -71,6 +71,7 @@ internal class PrayerSchedulePanel(
     private var heroPercentLabel: JBLabel? = null
     private var nextProgressBar: RoundedPillProgressBar? = null
     private var nextRowPanel: PrayerRowPanel? = null
+    private var nextRowBadge: PillBadgeLabel? = null
     private var nextTimeLabel: JLabel? = null
     private var loadingIcon: AsyncProcessIcon? = null
     private var lastUrgency: UrgencyLevel? = null
@@ -98,9 +99,11 @@ internal class PrayerSchedulePanel(
 
     internal fun tracksViewportWidthForTest(): Boolean = viewportHost.scrollableTracksViewportWidth
 
-    internal fun renderSnapshotForTest(snapshot: PrayerUiSnapshot, now: LocalDateTime) {
-        applySnapshot(snapshot, now, forceRender = true)
+    internal fun renderSnapshotForTest(snapshot: PrayerUiSnapshot, now: LocalDateTime, forceRebuild: Boolean = false) {
+        applySnapshot(snapshot, now, forceRender = forceRebuild)
     }
+
+    internal fun nextRowBadgeForegroundForTest(): java.awt.Color? = nextRowBadge?.foreground
 
     private fun syncVisibility() {
         if (disposed) return
@@ -109,9 +112,11 @@ internal class PrayerSchedulePanel(
             registeredVisible = visibleNow
             val coordinator = PrayerCoordinator.getInstance()
             if (visibleNow) {
+                loadingIcon?.resume()
                 coordinator.registerPanelVisible()
                 updateView()
             } else {
+                loadingIcon?.suspend()
                 coordinator.unregisterPanelVisible()
             }
         }
@@ -141,10 +146,10 @@ internal class PrayerSchedulePanel(
     ) {
         val parsed = snapshot.parsedToday
         val next = snapshot.nextPrayer
-        val structureKey = buildStructureKey(snapshot, parsed, next, now)
+        val signature = buildStructureSignature(snapshot, parsed, next, now)
 
-        if (forceRender || structureKey != renderedStructureKey) {
-            renderedStructureKey = structureKey
+        if (forceRender || signature != renderedSignature) {
+            renderedSignature = signature
             disposeLoadingIcon()
             heroCard = null
             heroUrgencyBadge = null
@@ -152,6 +157,7 @@ internal class PrayerSchedulePanel(
             heroPercentLabel = null
             nextProgressBar = null
             nextRowPanel = null
+            nextRowBadge = null
             nextTimeLabel = null
             lastUrgency = null
 
@@ -189,16 +195,16 @@ internal class PrayerSchedulePanel(
             lastUrgency = urgency
             val accent = PrayerTheme.accentColor(urgency)
             val surface = PrayerTheme.surfaceColor(urgency)
-            val border = PrayerTheme.borderColor(urgency)
+            val accentBorder = PrayerTheme.borderColor(urgency)
             heroCard?.apply {
                 fillColor = surface
-                strokeColor = border
+                strokeColor = accentBorder
                 repaint()
             }
             heroUrgencyBadge?.apply {
                 text = PrayerTheme.urgencyBadgeLabel(urgency)
                 foreground = accent
-                pillBackground = border
+                pillBackground = accentBorder
                 repaint()
             }
             heroCountdownLabel?.foreground = accent
@@ -210,26 +216,49 @@ internal class PrayerSchedulePanel(
                 highlightFill = surface
                 repaint()
             }
+            nextRowBadge?.apply {
+                foreground = accent
+                pillBackground = accentBorder
+                repaint()
+            }
             nextTimeLabel?.foreground = accent
         }
     }
 
-    private fun buildStructureKey(
+    private fun buildStructureSignature(
         snapshot: PrayerUiSnapshot,
         parsed: ParsedSchedule?,
         next: NextPrayer?,
         now: LocalDateTime,
-    ): String {
+    ): StructureSignature {
         val settings = JadwalShalatSettings.getInstance()
         if (parsed == null) {
-            return "empty|${snapshot.statusText}"
+            return StructureSignature(
+                statusTextWhenEmpty = snapshot.statusText,
+                scheduleFingerprint = null,
+                nextDate = null,
+                nextName = null,
+                nextTime = null,
+                passedCount = 0,
+                showImsakAndDhuha = settings.showImsakAndDhuha,
+                showHijriDate = settings.showHijriDate,
+                remindersEnabled = settings.remindersEnabled,
+            )
         }
         val passedCount = parsed.displayEntries(settings.showImsakAndDhuha).count { prayer ->
             prayer.dateTime.isBefore(now)
         }
-        val nextKey = next?.let { "${it.target.toLocalDate()}|${it.name}|${it.time}" } ?: "none"
-        return "${parsed.fingerprint}|$nextKey|$passedCount|" +
-            "${settings.showImsakAndDhuha}|${settings.showHijriDate}|${settings.remindersEnabled}"
+        return StructureSignature(
+            statusTextWhenEmpty = null,
+            scheduleFingerprint = parsed.fingerprint,
+            nextDate = next?.target?.toLocalDate(),
+            nextName = next?.name,
+            nextTime = next?.time,
+            passedCount = passedCount,
+            showImsakAndDhuha = settings.showImsakAndDhuha,
+            showHijriDate = settings.showHijriDate,
+            remindersEnabled = settings.remindersEnabled,
+        )
     }
 
     private fun buildContent(
@@ -280,7 +309,11 @@ internal class PrayerSchedulePanel(
         if (isError) {
             titleRow.add(JBLabel(AllIcons.General.ErrorDialog))
         } else {
-            val spinner = AsyncProcessIcon("LoadingPrayerSchedule")
+            val spinner = AsyncProcessIcon("LoadingPrayerSchedule").apply {
+                if (!isShowing) {
+                    suspend()
+                }
+            }
             loadingIcon = spinner
             titleRow.add(spinner)
         }
@@ -304,8 +337,10 @@ internal class PrayerSchedulePanel(
                 isOpaque = false
                 alignmentX = Component.LEFT_ALIGNMENT
             }
-            val retryButton = JButton(JadwalShalatBundle.message("toolwindow.retry"), AllIcons.Actions.Refresh).apply {
-                addActionListener { triggerManualRetry() }
+            val retryButton = JButton(JadwalShalatBundle.message("toolwindow.retry"), AllIcons.Actions.Refresh)
+            retryButton.addActionListener {
+                retryButton.isEnabled = false
+                PrayerCoordinator.getInstance().retryLoad()
             }
             val changeCityLink = ActionLink(JadwalShalatBundle.message("toolwindow.changeCity")) {
                 SearchCityAction.searchAndApply(project)
@@ -418,7 +453,6 @@ internal class PrayerSchedulePanel(
 
         val stack = verticalStack()
 
-        // Row 1: Caption + urgency pill
         val topRow = JPanel(BorderLayout(JBUI.scale(6), 0)).apply {
             isOpaque = false
             alignmentX = Component.LEFT_ALIGNMENT
@@ -444,7 +478,6 @@ internal class PrayerSchedulePanel(
 
         stack.add(Box.createVerticalStrut(JBUI.scale(6)))
 
-        // Row 2: Prayer name + time on left, large tabular countdown on right
         val midRow = JPanel(BorderLayout(JBUI.scale(8), 0)).apply {
             isOpaque = false
             alignmentX = Component.LEFT_ALIGNMENT
@@ -475,7 +508,6 @@ internal class PrayerSchedulePanel(
 
         stack.add(Box.createVerticalStrut(JBUI.scale(10)))
 
-        // Row 3: Rounded progress bar + percentage
         val progressRow = JPanel(BorderLayout(JBUI.scale(8), 0)).apply {
             isOpaque = false
             alignmentX = Component.LEFT_ALIGNMENT
@@ -574,6 +606,7 @@ internal class PrayerSchedulePanel(
                 pillBackground = PrayerTheme.borderColor(urgency),
                 foregroundColor = PrayerTheme.accentColor(urgency),
             )
+            nextRowBadge = nextBadge
             left.add(nextBadge)
         }
 
@@ -613,18 +646,6 @@ internal class PrayerSchedulePanel(
         }
     }
 
-    private fun triggerManualRetry() {
-        ProgressManager.getInstance().run(object : Task.Backgroundable(
-            project,
-            JadwalShalatBundle.message("status.loading"),
-            true,
-        ) {
-            override fun run(indicator: ProgressIndicator) {
-                runCatching { PrayerCoordinator.getInstance().refreshSync(indicator) }
-            }
-        })
-    }
-
     private fun verticalStack(): JPanel {
         return JPanel().apply {
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
@@ -658,131 +679,8 @@ internal class PrayerSchedulePanel(
         heroPercentLabel = null
         nextProgressBar = null
         nextRowPanel = null
+        nextRowBadge = null
         nextTimeLabel = null
         lastUrgency = null
-    }
-}
-
-/**
- * Tracks viewport width inside JBScrollPane so cards wrap/shrink gracefully on narrow sidebars
- * without triggering horizontal scrollbars.
- */
-private class ResponsiveVerticalPanel : JPanel(), Scrollable {
-    init {
-        layout = BoxLayout(this, BoxLayout.Y_AXIS)
-        isOpaque = false
-    }
-
-    override fun getPreferredScrollableViewportSize(): Dimension = preferredSize
-
-    override fun getScrollableUnitIncrement(visibleRect: Rectangle, orientation: Int, direction: Int): Int {
-        return JBUI.scale(16)
-    }
-
-    override fun getScrollableBlockIncrement(visibleRect: Rectangle, orientation: Int, direction: Int): Int {
-        return visibleRect.height
-    }
-
-    override fun getScrollableTracksViewportWidth(): Boolean = true
-
-    override fun getScrollableTracksViewportHeight(): Boolean = false
-}
-
-/**
- * Prayer schedule row with rounded selection/next highlight and subtle hover micro-interaction.
- */
-private class PrayerRowPanel(
-    private val isNext: Boolean,
-    var highlightFill: Color?,
-) : JPanel(BorderLayout(JBUI.scale(8), 0)) {
-    private var hovered = false
-
-    init {
-        isOpaque = false
-        addMouseListener(object : MouseAdapter() {
-            override fun mouseEntered(e: MouseEvent) {
-                hovered = true
-                repaint()
-            }
-
-            override fun mouseExited(e: MouseEvent) {
-                hovered = false
-                repaint()
-            }
-        })
-    }
-
-    override fun paintComponent(g: Graphics) {
-        val bg = when {
-            isNext && highlightFill != null -> highlightFill
-            hovered -> PrayerTheme.ROW_HOVER_BACKGROUND
-            else -> null
-        }
-        if (bg != null) {
-            val g2 = g.create() as Graphics2D
-            try {
-                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-                val arc = JBUI.scale(7).toFloat()
-                g2.color = bg
-                g2.fill(RoundRectangle2D.Float(0f, 0f, width.toFloat(), height.toFloat(), arc, arc))
-            } finally {
-                g2.dispose()
-            }
-        }
-        super.paintComponent(g)
-    }
-}
-
-/**
- * Clickable city header with subtle hover highlight and hand cursor micro-interaction.
- */
-private class ClickableHeaderLabel(
-    cityName: String,
-    private val onClick: () -> Unit,
-) : JBLabel(cityName, AllIcons.Actions.Find, SwingConstants.LEFT) {
-    private var hovered = false
-
-    init {
-        putClientProperty("html.disable", true)
-        font = JBFont.h4().asBold()
-        iconTextGap = JBUI.scale(6)
-        border = JBUI.Borders.empty(3, 5)
-        cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
-        toolTipText = JadwalShalatBundle.message("toolwindow.city.changeHint")
-        accessibleContext?.accessibleDescription = toolTipText
-        isOpaque = false
-
-        addMouseListener(object : MouseAdapter() {
-            override fun mouseEntered(e: MouseEvent) {
-                hovered = true
-                repaint()
-            }
-
-            override fun mouseExited(e: MouseEvent) {
-                hovered = false
-                repaint()
-            }
-
-            override fun mouseClicked(e: MouseEvent) {
-                if (e.button == MouseEvent.BUTTON1) {
-                    onClick()
-                }
-            }
-        })
-    }
-
-    override fun paintComponent(g: Graphics) {
-        if (hovered) {
-            val g2 = g.create() as Graphics2D
-            try {
-                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-                val arc = JBUI.scale(6).toFloat()
-                g2.color = PrayerTheme.ROW_HOVER_BACKGROUND
-                g2.fill(RoundRectangle2D.Float(0f, 0f, width.toFloat(), height.toFloat(), arc, arc))
-            } finally {
-                g2.dispose()
-            }
-        }
-        super.paintComponent(g)
     }
 }

@@ -452,6 +452,26 @@ class PrayerCoordinatorTest {
         assertEquals("Connection timed out", PrayerCoordinator.sanitizeErrorMessage(RuntimeException("Connection timed out")))
     }
 
+    @Test
+    fun `refreshSync failure sets error state and retryLoad transitions back to loaded`() {
+        var online = false
+        val harness = Harness(
+            initialTime = wib(2026, 12, 28, 10, 0, 0),
+            fetcher = { cityId, isoDate, _ ->
+                if (!online) throw IllegalStateException("offline")
+                scheduleFor(cityId = cityId, isoDate = isoDate)
+            },
+        )
+
+        assertTrue(runCatching { harness.coordinator.refreshSync() }.isFailure)
+        assertEquals(JadwalShalatBundle.message("status.error"), harness.coordinator.statusText)
+
+        online = true
+        harness.coordinator.retryLoad()
+        assertNotNull(harness.coordinator.todaySchedule)
+        assertTrue(harness.coordinator.statusText.contains("Dzuhur 11:55"))
+    }
+
     private fun wib(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int): ZonedDateTime {
         return ZonedDateTime.of(
             LocalDate.of(year, month, day),

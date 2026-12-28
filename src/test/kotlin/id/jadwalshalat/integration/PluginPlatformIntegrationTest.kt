@@ -167,7 +167,8 @@ class PluginPlatformIntegrationTest : BasePlatformTestCase() {
                 now,
             )
 
-            // 4. Subsequent dynamic tick updates metrics in-place cleanly
+            // 4. Subsequent dynamic tick updates metrics and next-row badge color in-place
+            assertEquals(id.jadwalshalat.ui.PrayerTheme.NORMAL_ACCENT, panel.nextRowBadgeForegroundForTest())
             panel.renderSnapshotForTest(
                 PrayerUiSnapshot(
                     parsedToday = parsed,
@@ -176,7 +177,9 @@ class PluginPlatformIntegrationTest : BasePlatformTestCase() {
                     tooltipText = "<html>ok</html>",
                 ),
                 now.plusMinutes(21),
+                forceRebuild = false,
             )
+            assertEquals(id.jadwalshalat.ui.PrayerTheme.URGENT_ACCENT, panel.nextRowBadgeForegroundForTest())
         } finally {
             panel.dispose()
         }

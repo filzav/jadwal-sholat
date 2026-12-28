@@ -172,9 +172,8 @@ object MyQuranClient {
     ): Pair<String, JsonObject> {
         if (requestedIsoDate != null) {
             val matched = jadwalContainer.get(requestedIsoDate)?.takeIf { it.isJsonObject }?.asJsonObject
-            if (matched != null) {
-                return requestedIsoDate to matched
-            }
+                ?: throw IllegalStateException("myQuran v3 response is missing schedule entry for $requestedIsoDate")
+            return requestedIsoDate to matched
         }
         val firstDateEntry = jadwalContainer.entrySet().firstOrNull { (key, value) ->
             ISO_DATE_REGEX.matches(key) && value.isJsonObject
@@ -238,6 +237,11 @@ object MyQuranClient {
             .connectTimeout(CONNECT_TIMEOUT_MILLIS)
             .readTimeout(READ_TIMEOUT_MILLIS)
             .forceHttps(enforceAllowedHost)
+            .apply {
+                if (enforceAllowedHost) {
+                    redirectLimit(0)
+                }
+            }
             .connect { request ->
                 indicator?.checkCanceled()
                 val conn = request.connection

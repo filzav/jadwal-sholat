@@ -189,7 +189,14 @@ class PrayerCoordinator internal constructor(
 
     fun refreshSync(indicator: ProgressIndicator? = null): RefreshOutcome {
         val expectedGen = fetchGeneration.incrementAndGet()
-        val appliedCityName = loadSchedules(expectedGen, indicator)
+        val appliedCityName = try {
+            loadSchedules(expectedGen, indicator)
+        } catch (cancelled: ProcessCanceledException) {
+            throw cancelled
+        } catch (error: Exception) {
+            handleRefreshFailure(expectedGen, error)
+            throw error
+        }
         if (appliedCityName != null) {
             consecutiveFailures.set(0)
             nextAutoRefreshMillis = 0L
@@ -197,6 +204,27 @@ class PrayerCoordinator internal constructor(
             return RefreshOutcome(updated = true, cityName = appliedCityName)
         }
         return RefreshOutcome(updated = false, cityName = settingsProvider().cityName)
+    }
+
+    fun retryLoad() {
+        var changed = false
+        synchronized(stateLock) {
+            if (parsedToday == null) {
+                val loadingText = JadwalShalatBundle.message("status.loading")
+                val newSnapshot = PrayerUiSnapshot(
+                    parsedToday = null,
+                    nextPrayer = null,
+                    statusText = loadingText,
+                    tooltipText = PrayerDisplayFormatter.buildPlainTooltip(loadingText),
+                )
+                changed = newSnapshot != uiSnapshot
+                uiSnapshot = newSnapshot
+            }
+        }
+        if (changed) {
+            notifyListeners()
+        }
+        refreshAsync(force = true)
     }
 
     fun refreshDisplay() {
@@ -326,14 +354,22 @@ class PrayerCoordinator internal constructor(
         var requestedCityId = settings.cityId
         if (MyQuranClient.isLegacyV2CityId(requestedCityId)) {
             val migrated = migrateLegacyCityId(settings.cityName, indicator)
-            if (migrated != null) {
-                synchronized(stateLock) {
-                    if (settings.cityId == requestedCityId) {
-                        settings.updateCity(migrated.id, migrated.lokasi)
-                    }
-                }
-                requestedCityId = migrated.id
+                ?: throw IllegalStateException("Could not resolve city ID for myQuran v3")
+            if (disposed.get() || fetchGeneration.get() != expectedGen) {
+                return null
             }
+            val stillCurrent = synchronized(stateLock) {
+                if (fetchGeneration.get() != expectedGen || settings.cityId != requestedCityId) {
+                    false
+                } else {
+                    settings.updateCity(migrated.id, migrated.lokasi)
+                    true
+                }
+            }
+            if (!stillCurrent) {
+                return null
+            }
+            requestedCityId = migrated.id
         }
         val fetched = repository.fetchForCity(requestedCityId, settings.cityRegion, indicator)
         val expectedTomorrowDate = fetched.today.date.plusDays(1)

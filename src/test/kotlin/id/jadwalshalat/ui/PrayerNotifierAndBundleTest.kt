@@ -45,8 +45,12 @@ class PrayerNotifierAndBundleTest {
             JadwalShalatBundle.message("notification.before", "Dzuhur (Jumu'ah)", 15, "11:55"),
         )
         assertEquals(
-            "Next: Ashar 15:20 · 01:00:00",
-            JadwalShalatBundle.message("toolwindow.next", "Ashar", "15:20", "01:00:00"),
+            "Tomorrow · 04:17",
+            JadwalShalatBundle.message("toolwindow.next.tomorrow", "04:17"),
+        )
+        assertEquals(
+            "Ashar at 15:20, next prayer",
+            JadwalShalatBundle.message("a11y.row.next", "Ashar", "15:20"),
         )
     }
 }

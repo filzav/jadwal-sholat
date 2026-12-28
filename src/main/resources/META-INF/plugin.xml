@@ -3,14 +3,15 @@
     <name>Jadwal Shalat</name>
     <vendor url="https://api.myquran.com">Jadwal Shalat</vendor>
     <description><![CDATA[
-        Prayer schedule for Indonesian cities using Kementerian Agama RI data (via myQuran API).
-        Shows a status-bar countdown and notifies 15, 10, and 5 minutes before each prayer, plus when the prayer time starts.
+        Prayer schedule for Indonesian cities using official Kementerian Agama RI (Bimas Islam) data via the myQuran v3 API.
+        Shows a status-bar countdown with automatic WIB/WITA/WIT timezone support, a modern tool window, and customizable pre-prayer and on-time reminders.
     ]]></description>
     <change-notes><![CDATA[
         <ul>
-            <li>Initial release for Android Studio.</li>
-            <li>Search Indonesian cities and load today's Kemenag schedule.</li>
-            <li>Notifications at 15, 10, and 5 minutes before each prayer, and when the prayer time starts.</li>
+            <li>Migrated to myQuran API v3 with automatic legacy city ID migration.</li>
+            <li>Added automatic Indonesian timezone support (WIB, WITA, WIT) and non-roamable daily cache.</li>
+            <li>Redesigned tool window with Light/Dark theme cards, Hero countdown, and keyboard/screen-reader accessibility.</li>
+            <li>Configurable reminder offsets, compact status bar mode, Imsak/Dhuha and Hijri date options.</li>
         </ul>
     ]]></change-notes>
 

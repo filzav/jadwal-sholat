@@ -36,7 +36,14 @@ class PrayerThemeAndUiTest {
         bar.targetPrayerName = "Dzuhur"
         bar.percent = 65
         assertEquals(65, bar.percent)
-        val desc = bar.accessibleContext?.accessibleDescription.orEmpty()
+        val desc = bar.accessibleContext.accessibleDescription.orEmpty()
         assertTrue("Expected accessible description to include 65% and Dzuhur, got: $desc", desc.contains("65%") && desc.contains("Dzuhur"))
+    }
+
+    @Test
+    fun `clickable header label is keyboard focusable and exposes push button role`() {
+        val header = ClickableHeaderLabel("KOTA JAKARTA") {}
+        assertTrue(header.isFocusable)
+        assertEquals(javax.accessibility.AccessibleRole.PUSH_BUTTON, header.accessibleContext.accessibleRole)
     }
 }

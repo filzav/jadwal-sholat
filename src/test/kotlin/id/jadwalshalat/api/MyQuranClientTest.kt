@@ -117,5 +117,8 @@ class MyQuranClientTest {
 
         val badTimeJson = validV3Json.replace("\"04:17\"", "\"--:--\"")
         assertTrue(runCatching { MyQuranClient.parseSchedulePayload(badTimeJson, "2026-12-28") }.isFailure)
+
+        // Strict requestedIsoDate check: payload for 2026-12-28 must be rejected when 2026-12-29 was requested
+        assertTrue(runCatching { MyQuranClient.parseSchedulePayload(validV3Json, "2026-12-29") }.isFailure)
     }
 }

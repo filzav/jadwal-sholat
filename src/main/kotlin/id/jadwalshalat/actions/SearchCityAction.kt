@@ -16,6 +16,7 @@ import id.jadwalshalat.JadwalShalatBundle
 import id.jadwalshalat.api.MyQuranClient
 import id.jadwalshalat.model.City
 import id.jadwalshalat.service.PrayerCoordinator
+import id.jadwalshalat.service.PrayerDisplayFormatter
 import java.awt.Component
 
 class SearchCityAction : AnAction(), DumbAware {
@@ -72,7 +73,10 @@ class SearchCityAction : AnAction(), DumbAware {
                     if (loadError != null) {
                         Messages.showErrorDialog(
                             project,
-                            sanitizeDialogError(loadError, JadwalShalatBundle.message("city.search.failed")),
+                            PrayerDisplayFormatter.sanitizeErrorMessage(
+                                loadError,
+                                JadwalShalatBundle.message("city.search.failed"),
+                            ),
                             JadwalShalatBundle.message("plugin.name"),
                         )
                         return
@@ -122,11 +126,6 @@ class SearchCityAction : AnAction(), DumbAware {
 
         private fun applyCity(city: City) {
             PrayerCoordinator.getInstance().changeCity(city.id, city.lokasi)
-        }
-
-        private fun sanitizeDialogError(error: Throwable, fallback: String): String {
-            val raw = error.message?.trim().orEmpty()
-            return if (raw.isEmpty() || raw.contains('<') || raw.length > 240) fallback else raw
         }
     }
 }

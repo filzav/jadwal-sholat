@@ -5,6 +5,20 @@ import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
 
+enum class PrayerType(
+    val label: String,
+    val isObligatory: Boolean,
+) {
+    IMSAK(PrayerName.IMSAK, isObligatory = false),
+    SUBUH(PrayerName.SUBUH, isObligatory = true),
+    TERBIT(PrayerName.TERBIT, isObligatory = false),
+    DHUHA(PrayerName.DHUHA, isObligatory = false),
+    DZUHUR(PrayerName.DZUHUR, isObligatory = true),
+    ASHAR(PrayerName.ASHAR, isObligatory = true),
+    MAGHRIB(PrayerName.MAGHRIB, isObligatory = true),
+    ISYA(PrayerName.ISYA, isObligatory = true),
+}
+
 data class City(
     val id: String,
     val lokasi: String,
@@ -50,12 +64,15 @@ data class DailySchedule(
 }
 
 data class ScheduledPrayer(
-    val baseName: String,
+    val type: PrayerType,
     val displayName: String,
     val timeText: String,
     val localTime: LocalTime,
     val dateTime: LocalDateTime,
-)
+) {
+    val baseName: String
+        get() = type.label
+}
 
 data class ParsedSchedule(
     val schedule: DailySchedule,

@@ -9,6 +9,7 @@ import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.ui.Messages
 import id.jadwalshalat.JadwalShalatBundle
 import id.jadwalshalat.service.PrayerCoordinator
+import id.jadwalshalat.service.PrayerDisplayFormatter
 import id.jadwalshalat.service.RefreshOutcome
 
 class RefreshScheduleAction : AnAction(), DumbAware {
@@ -39,12 +40,10 @@ class RefreshScheduleAction : AnAction(), DumbAware {
 
             override fun onThrowable(error: Throwable) {
                 val targetProject = event.project?.takeIf { !it.isDisposed }
-                val raw = error.message?.trim().orEmpty()
-                val message = if (raw.isEmpty() || raw.contains('<') || raw.length > 240) {
-                    JadwalShalatBundle.message("schedule.refresh.failed")
-                } else {
-                    raw
-                }
+                val message = PrayerDisplayFormatter.sanitizeErrorMessage(
+                    error,
+                    JadwalShalatBundle.message("schedule.refresh.failed"),
+                )
                 Messages.showErrorDialog(
                     targetProject,
                     message,

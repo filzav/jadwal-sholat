@@ -5,7 +5,9 @@ import id.jadwalshalat.model.DailySchedule
 import id.jadwalshalat.model.NextPrayer
 import id.jadwalshalat.model.ParsedSchedule
 import id.jadwalshalat.model.PrayerName
+import id.jadwalshalat.model.PrayerType
 import id.jadwalshalat.model.ScheduledPrayer
+import java.time.DayOfWeek
 import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -17,15 +19,14 @@ import java.time.temporal.ChronoField
 import kotlin.math.ceil
 
 object PrayerTimeUtils {
-    val REMINDER_OFFSETS_MINUTES = listOf(15, 10, 5)
-    val ZONE_WIB: ZoneId = ZoneId.of("Asia/Jakarta")
-    val ZONE_WITA: ZoneId = ZoneId.of("Asia/Makassar")
-    val ZONE_WIT: ZoneId = ZoneId.of("Asia/Jayapura")
+    val REMINDER_OFFSETS_MINUTES: List<Int> = ReminderPolicy.DEFAULT_OFFSETS_MINUTES
+    val ZONE_WIB: ZoneId = IndonesianTimeZones.ZONE_WIB
+    val ZONE_WITA: ZoneId = IndonesianTimeZones.ZONE_WITA
+    val ZONE_WIT: ZoneId = IndonesianTimeZones.ZONE_WIT
 
     private val TIME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("H:mm")
     private val TIME_WITH_SECONDS_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("H:mm:ss")
     private val DATE_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd")
-    private val BALI_WORD_REGEX = Regex("\\bBALI\\b")
     private val HIJRI_MONTHS = listOf(
         "Muharram",
         "Safar",
@@ -41,51 +42,9 @@ object PrayerTimeUtils {
         "Zulhijjah",
     )
 
-    private val WIT_KEYWORDS = listOf(
-        "PAPUA",
-        "MALUKU",
-        "MALUT",
-    )
+    fun zoneIdForRegion(region: String?): ZoneId = IndonesianTimeZones.zoneIdForRegion(region)
 
-    private val WITA_KEYWORDS = listOf(
-        "NUSA TENGGARA",
-        "NTB",
-        "NTT",
-        "SULAWESI",
-        "GORONTALO",
-        "SULUT",
-        "SULTENG",
-        "SULSEL",
-        "SULTRA",
-        "SULBAR",
-        "KALIMANTAN SELATAN",
-        "KALIMANTAN TIMUR",
-        "KALIMANTAN UTARA",
-        "KALSEL",
-        "KALTIM",
-        "KALTARA",
-    )
-
-    fun zoneIdForRegion(region: String?): ZoneId {
-        val normalized = region.orEmpty().trim().uppercase()
-        if (normalized.isEmpty()) {
-            return ZONE_WIB
-        }
-        if (WIT_KEYWORDS.any { normalized.contains(it) }) {
-            return ZONE_WIT
-        }
-        if (WITA_KEYWORDS.any { normalized.contains(it) } || BALI_WORD_REGEX.containsMatchIn(normalized)) {
-            return ZONE_WITA
-        }
-        return ZONE_WIB
-    }
-
-    fun zoneShortLabel(zoneId: ZoneId): String = when (zoneId) {
-        ZONE_WIT -> "WIT"
-        ZONE_WITA -> "WITA"
-        ZONE_WIB -> "WIB"
-        else -> zoneId.id
-    }
+    fun zoneShortLabel(zoneId: ZoneId): String = IndonesianTimeZones.shortLabel(zoneId)
 
     fun todayIso(date: LocalDate = LocalDate.now(ZONE_WIB)): String = date.format(DATE_FORMAT)
 
@@ -124,28 +83,28 @@ object PrayerTimeUtils {
 
         return runCatching {
             val date = LocalDate.parse(schedule.isoDate.trim(), DATE_FORMAT)
-            val zoneId = zoneIdForRegion(schedule.region)
+            val zoneId = IndonesianTimeZones.zoneIdForRegion(schedule.region)
 
-            fun entry(name: String, rawTime: String): ScheduledPrayer {
+            fun entry(type: PrayerType, rawTime: String): ScheduledPrayer {
                 val trimmed = rawTime.trim()
                 val localTime = parseClock(trimmed)
                 return ScheduledPrayer(
-                    baseName = name,
-                    displayName = displayName(name, date),
+                    type = type,
+                    displayName = displayName(type, date),
                     timeText = trimmed,
                     localTime = localTime,
                     dateTime = LocalDateTime.of(date, localTime),
                 )
             }
 
-            val imsak = entry(PrayerName.IMSAK, schedule.imsak)
-            val subuh = entry(PrayerName.SUBUH, schedule.subuh)
-            val terbit = entry(PrayerName.TERBIT, schedule.terbit)
-            val dhuha = entry(PrayerName.DHUHA, schedule.dhuha)
-            val dzuhur = entry(PrayerName.DZUHUR, schedule.dzuhur)
-            val ashar = entry(PrayerName.ASHAR, schedule.ashar)
-            val maghrib = entry(PrayerName.MAGHRIB, schedule.maghrib)
-            val isya = entry(PrayerName.ISYA, schedule.isya)
+            val imsak = entry(PrayerType.IMSAK, schedule.imsak)
+            val subuh = entry(PrayerType.SUBUH, schedule.subuh)
+            val terbit = entry(PrayerType.TERBIT, schedule.terbit)
+            val dhuha = entry(PrayerType.DHUHA, schedule.dhuha)
+            val dzuhur = entry(PrayerType.DZUHUR, schedule.dzuhur)
+            val ashar = entry(PrayerType.ASHAR, schedule.ashar)
+            val maghrib = entry(PrayerType.MAGHRIB, schedule.maghrib)
+            val isya = entry(PrayerType.ISYA, schedule.isya)
 
             val prayers = listOf(subuh, dzuhur, ashar, maghrib, isya)
             val displayBasic = listOf(subuh, terbit, dzuhur, ashar, maghrib, isya)
@@ -170,7 +129,7 @@ object PrayerTimeUtils {
                 schedule = schedule,
                 date = date,
                 zoneId = zoneId,
-                zoneShortLabel = zoneShortLabel(zoneId),
+                zoneShortLabel = IndonesianTimeZones.shortLabel(zoneId),
                 prayers = prayers,
                 displayBasic = displayBasic,
                 displayExtended = displayExtended,
@@ -182,15 +141,28 @@ object PrayerTimeUtils {
         }.getOrNull()
     }
 
-    fun hasValidReminderOffsets(raw: String?): Boolean {
-        val tokens = raw.orEmpty()
-            .split(',', ';', ' ')
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-        return tokens.isNotEmpty() && tokens.all { token ->
-            val value = token.toIntOrNull()
-            value != null && value in 1..120
-        }
+    fun hasValidReminderOffsets(raw: String?): Boolean = ReminderPolicy.hasValidOffsets(raw)
+
+    fun parseReminderOffsets(raw: String?): List<Int> = ReminderPolicy.parseOffsets(raw)
+
+    fun shouldFireReminder(
+        offsetMinutes: Int,
+        remainingMillis: Long,
+        previousRemainingMillis: Long?,
+    ): Boolean = ReminderPolicy.shouldFireReminder(offsetMinutes, remainingMillis, previousRemainingMillis)
+
+    fun reminderOffsetToFire(
+        remainingMillis: Long,
+        previousRemainingMillis: Long?,
+        offsets: List<Int> = REMINDER_OFFSETS_MINUTES,
+    ): Int? = ReminderPolicy.offsetToFire(remainingMillis, previousRemainingMillis, offsets)
+
+    fun remainingMinutesForNotification(remainingMillis: Long, crossedOffsetMinutes: Int): Int {
+        return ReminderPolicy.remainingMinutesForNotification(remainingMillis, crossedOffsetMinutes)
+    }
+
+    fun reminderKey(isoDate: String, prayerName: String, offsetMinutes: Int): String {
+        return ReminderPolicy.reminderKey(isoDate, prayerName, offsetMinutes)
     }
 
     fun hijriDateLabelOrNull(date: LocalDate = LocalDate.now(ZONE_WIB)): String? {
@@ -230,55 +202,6 @@ object PrayerTimeUtils {
         }
     }
 
-    fun remainingMinutesForNotification(remainingMillis: Long, crossedOffsetMinutes: Int): Int {
-        val actualMinutes = ceil(remainingMillis.coerceAtLeast(1L) / 60_000.0).toInt().coerceAtLeast(1)
-        return minOf(crossedOffsetMinutes, actualMinutes)
-    }
-
-    fun parseReminderOffsets(raw: String?): List<Int> {
-        val parsed = raw.orEmpty()
-            .split(',', ';', ' ')
-            .mapNotNull { token -> token.trim().toIntOrNull() }
-            .filter { it in 1..120 }
-            .distinct()
-            .sortedDescending()
-        return parsed.ifEmpty { REMINDER_OFFSETS_MINUTES }
-    }
-
-    /**
-     * Fires when remaining time crosses an offset, or when the first tick lands
-     * within two seconds of that offset. Skipped offsets are still delivered if
-     * a later tick jumps across them (sleep, lag).
-     */
-    fun shouldFireReminder(
-        offsetMinutes: Int,
-        remainingMillis: Long,
-        previousRemainingMillis: Long?,
-    ): Boolean {
-        val threshold = offsetMinutes * 60_000L
-        if (remainingMillis <= 0 || remainingMillis > threshold) {
-            return false
-        }
-        val crossed = previousRemainingMillis != null && previousRemainingMillis > threshold
-        val landedOnOffset = previousRemainingMillis == null &&
-            remainingMillis > threshold - 2_000
-        return crossed || landedOnOffset
-    }
-
-    /**
-     * Returns the single most relevant (smallest) reminder offset that should fire on this tick,
-     * avoiding firing multiple stale offsets simultaneously after sleep or lag.
-     */
-    fun reminderOffsetToFire(
-        remainingMillis: Long,
-        previousRemainingMillis: Long?,
-        offsets: List<Int> = REMINDER_OFFSETS_MINUTES,
-    ): Int? {
-        return offsets
-            .sorted()
-            .firstOrNull { offset -> shouldFireReminder(offset, remainingMillis, previousRemainingMillis) }
-    }
-
     fun prayerProgressPercent(
         parsed: ParsedSchedule,
         next: NextPrayer,
@@ -290,9 +213,7 @@ object PrayerTimeUtils {
             nextIndex == 0 -> LocalDateTime.of(parsed.date.minusDays(1), parsed.isyaTime)
             else -> LocalDateTime.of(parsed.date, parsed.isyaTime)
         }
-        val totalMillis = Duration.between(windowStart, next.target).toMillis().coerceAtLeast(1L)
-        val elapsedMillis = Duration.between(windowStart, now).toMillis().coerceIn(0L, totalMillis)
-        return ((elapsedMillis * 100L) / totalMillis).toInt().coerceIn(0, 100)
+        return progressPercentBetween(windowStart, next.target, now)
     }
 
     fun prayerProgressPercent(
@@ -312,17 +233,28 @@ object PrayerTimeUtils {
             nextIndex == 0 -> LocalDateTime.of(scheduleDate.minusDays(1), parseClock(schedule.isya))
             else -> LocalDateTime.of(scheduleDate, parseClock(schedule.isya))
         }
-        val totalMillis = Duration.between(windowStart, next.target).toMillis().coerceAtLeast(1L)
+        return progressPercentBetween(windowStart, next.target, now)
+    }
+
+    private fun progressPercentBetween(
+        windowStart: LocalDateTime,
+        target: LocalDateTime,
+        now: LocalDateTime,
+    ): Int {
+        val totalMillis = Duration.between(windowStart, target).toMillis().coerceAtLeast(1L)
         val elapsedMillis = Duration.between(windowStart, now).toMillis().coerceIn(0L, totalMillis)
         return ((elapsedMillis * 100L) / totalMillis).toInt().coerceIn(0, 100)
     }
 
-    fun reminderKey(isoDate: String, prayerName: String, offsetMinutes: Int): String {
-        return "$isoDate|$prayerName|$offsetMinutes"
+    fun displayName(type: PrayerType, date: LocalDate = LocalDate.now(ZONE_WIB)): String {
+        if (type == PrayerType.DZUHUR && date.dayOfWeek == DayOfWeek.FRIDAY) {
+            return "${PrayerName.DZUHUR} (Jumu'ah)"
+        }
+        return type.label
     }
 
     fun displayName(prayerName: String, date: LocalDate = LocalDate.now(ZONE_WIB)): String {
-        if (prayerName == PrayerName.DZUHUR && date.dayOfWeek.value == 5) {
+        if (prayerName == PrayerName.DZUHUR && date.dayOfWeek == DayOfWeek.FRIDAY) {
             return "${PrayerName.DZUHUR} (Jumu'ah)"
         }
         return prayerName

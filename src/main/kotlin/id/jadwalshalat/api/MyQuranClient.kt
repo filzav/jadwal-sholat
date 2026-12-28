@@ -42,7 +42,7 @@ object MyQuranClient {
         synchronized(citiesLock) {
             cachedCities?.takeIf { it.isNotEmpty() }?.let { return it }
             indicator?.checkCanceled()
-            val body = httpGet("$BASE_URL/sholat/kota/semua", MAX_CITIES_RESPONSE_BYTES, indicator)
+            val body = httpGet("$BASE_URL/sholat/kota/semua", MAX_CITIES_RESPONSE_BYTES, true, indicator)
             val cities = parseCitiesPayload(body)
             if (cities.isNotEmpty()) {
                 cachedCities = cities
@@ -56,10 +56,29 @@ object MyQuranClient {
         isoDate: String,
         indicator: ProgressIndicator? = null,
     ): DailySchedule {
+        return fetchScheduleFromBaseUrl(BASE_URL, cityId, isoDate, enforceAllowedHost = true, indicator = indicator)
+    }
+
+    internal fun fetchCitiesFromUrl(
+        url: String,
+        enforceAllowedHost: Boolean = true,
+        indicator: ProgressIndicator? = null,
+    ): List<City> {
+        val body = httpGet(url, MAX_CITIES_RESPONSE_BYTES, enforceAllowedHost, indicator)
+        return parseCitiesPayload(body)
+    }
+
+    internal fun fetchScheduleFromBaseUrl(
+        baseUrl: String,
+        cityId: String,
+        isoDate: String,
+        enforceAllowedHost: Boolean = true,
+        indicator: ProgressIndicator? = null,
+    ): DailySchedule {
         val validatedCityId = validateCityId(cityId)
         val validatedDate = validateIsoDate(isoDate)
-        val url = "$BASE_URL/sholat/jadwal/$validatedCityId/$validatedDate"
-        val body = httpGet(url, MAX_SCHEDULE_RESPONSE_BYTES, indicator)
+        val url = "$baseUrl/sholat/jadwal/$validatedCityId/$validatedDate"
+        val body = httpGet(url, MAX_SCHEDULE_RESPONSE_BYTES, enforceAllowedHost, indicator)
         return parseSchedulePayload(body)
     }
 
@@ -172,10 +191,11 @@ object MyQuranClient {
             ?: throw IllegalStateException("myQuran response is missing required field '$key'")
     }
 
-    private fun httpGet(
+    internal fun httpGet(
         url: String,
         maxBytes: Int,
-        indicator: ProgressIndicator?,
+        enforceAllowedHost: Boolean = true,
+        indicator: ProgressIndicator? = null,
     ): String {
         indicator?.checkCanceled()
         return HttpRequests.request(url)
@@ -183,14 +203,16 @@ object MyQuranClient {
             .userAgent(USER_AGENT)
             .connectTimeout(CONNECT_TIMEOUT_MILLIS)
             .readTimeout(READ_TIMEOUT_MILLIS)
-            .forceHttps(true)
+            .forceHttps(enforceAllowedHost)
             .connect { request ->
                 indicator?.checkCanceled()
                 val conn = request.connection
                 if (conn is HttpURLConnection) {
-                    val finalUri = conn.url.toURI()
-                    if (!isAllowedRedirectUri(finalUri)) {
-                        throw IllegalStateException("Blocked unexpected redirect to host '${finalUri.host}'")
+                    if (enforceAllowedHost) {
+                        val finalUri = conn.url.toURI()
+                        if (!isAllowedRedirectUri(finalUri)) {
+                            throw IllegalStateException("Blocked unexpected redirect to host '${finalUri.host}'")
+                        }
                     }
                     val contentLength = conn.contentLengthLong
                     if (contentLength > maxBytes) {

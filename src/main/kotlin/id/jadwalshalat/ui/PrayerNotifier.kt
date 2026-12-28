@@ -63,10 +63,7 @@ object PrayerNotifier {
         }
         toolWindowManager.getToolWindowBalloon(TOOL_WINDOW_ID)?.hide()
 
-        val html = "<div style='padding:2px 4px;'>" +
-            "<div><b>${escape(title)}</b></div>" +
-            "<div style='margin-top:4px;'>${escape(content)}</div>" +
-            "</div>"
+        val html = buildBalloonHtml(title, content)
 
         toolWindowManager.notifyByBalloon(
             ToolWindowBalloonShowOptions(
@@ -104,7 +101,14 @@ object PrayerNotifier {
         else -> MessageType.INFO
     }
 
-    private fun escape(text: String): String = StringUtil.escapeXmlEntities(text)
+    internal fun buildBalloonHtml(title: String, content: String): String {
+        return "<div style='padding:2px 4px;'>" +
+            "<div><b>${escape(title)}</b></div>" +
+            "<div style='margin-top:4px;'>${escape(content)}</div>" +
+            "</div>"
+    }
+
+    internal fun escape(text: String): String = StringUtil.escapeXmlEntities(text)
 
     fun reminderType(offsetMinutes: Int): NotificationType {
         return if (offsetMinutes <= 5) NotificationType.WARNING else NotificationType.INFORMATION

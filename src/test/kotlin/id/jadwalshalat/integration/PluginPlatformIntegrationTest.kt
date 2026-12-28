@@ -1,0 +1,226 @@
+package id.jadwalshalat.integration
+
+import com.intellij.notification.NotificationGroupManager
+import com.intellij.openapi.actionSystem.ActionManager
+import com.intellij.openapi.progress.EmptyProgressIndicator
+import com.intellij.openapi.progress.ProcessCanceledException
+import com.intellij.testFramework.TestActionEvent
+import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import com.sun.net.httpserver.HttpServer
+import id.jadwalshalat.actions.ToggleCityNameAction
+import id.jadwalshalat.actions.ToggleRemindersAction
+import id.jadwalshalat.api.MyQuranClient
+import id.jadwalshalat.service.PrayerCoordinator
+import id.jadwalshalat.settings.JadwalShalatCache
+import id.jadwalshalat.settings.JadwalShalatConfigurable
+import id.jadwalshalat.settings.JadwalShalatSettings
+import id.jadwalshalat.ui.PrayerStatusBarWidget
+import id.jadwalshalat.ui.PrayerStatusBarWidgetFactory
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import java.net.InetSocketAddress
+import java.nio.charset.StandardCharsets
+
+class PluginPlatformIntegrationTest : BasePlatformTestCase() {
+    private var server: HttpServer? = null
+
+    override fun tearDown() {
+        try {
+            server?.stop(0)
+            server = null
+            // Reset shared application settings between test methods
+            JadwalShalatSettings.getInstance().loadState(JadwalShalatSettings.State())
+            JadwalShalatCache.getInstance().save(null, null)
+        } finally {
+            super.tearDown()
+        }
+    }
+
+    fun testPluginServicesActionsAndNotificationGroupAreRegistered() {
+        assertNotNull(JadwalShalatSettings.getInstance())
+        assertNotNull(JadwalShalatCache.getInstance())
+        assertNotNull(PrayerCoordinator.getInstance())
+        assertNotNull(NotificationGroupManager.getInstance().getNotificationGroup("Jadwal Shalat"))
+
+        val actionManager = ActionManager.getInstance()
+        listOf(
+            "id.jadwalshalat.SearchCity",
+            "id.jadwalshalat.Refresh",
+            "id.jadwalshalat.ToggleCityName",
+            "id.jadwalshalat.ToggleReminders",
+            "id.jadwalshalat.PreviewReminder",
+        ).forEach { id ->
+            assertNotNull("Expected action '$id' to be registered", actionManager.getAction(id))
+        }
+    }
+
+    fun testToggleActionsMutateSettingsAndReflectSelectionState() {
+        val settings = JadwalShalatSettings.getInstance()
+        val event = TestActionEvent.createTestEvent()
+
+        val toggleCity = ToggleCityNameAction()
+        settings.showCityName = true
+        assertTrue(toggleCity.isSelected(event))
+        toggleCity.setSelected(event, false)
+        assertFalse(settings.showCityName)
+        assertFalse(toggleCity.isSelected(event))
+
+        val toggleReminders = ToggleRemindersAction()
+        settings.remindersEnabled = true
+        assertTrue(toggleReminders.isSelected(event))
+        toggleReminders.setSelected(event, false)
+        assertFalse(settings.remindersEnabled)
+        assertFalse(toggleReminders.isSelected(event))
+    }
+
+    fun testConfigurableNormalizesOffsetsOnApplyAndResetsModifiedState() {
+        val settings = JadwalShalatSettings.getInstance()
+        settings.reminderOffsetsText = "5, 15, 5, 10"
+
+        val configurable = JadwalShalatConfigurable()
+        val panel = configurable.createPanel()
+        assertNotNull(panel)
+        configurable.reset()
+        assertFalse(configurable.isModified)
+
+        configurable.apply()
+
+        assertEquals("15, 10, 5", settings.reminderOffsetsText)
+        assertFalse("Apply button should reset to unmodified after normalizing offsets", configurable.isModified)
+        configurable.disposeUIResources()
+    }
+
+    fun testStatusBarWidgetFactoryCreatesAndDisposesWidgetCleanly() {
+        val factory = PrayerStatusBarWidgetFactory()
+        assertEquals(PrayerStatusBarWidget.ID, factory.id)
+        assertTrue(factory.isAvailable(project))
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val widget = factory.createWidget(project, scope) as PrayerStatusBarWidget
+            assertEquals(PrayerStatusBarWidget.ID, widget.ID())
+            assertNotNull(widget.getText())
+            assertNotNull(widget.getTooltipText())
+            assertNotNull(widget.getClickConsumer())
+            factory.disposeWidget(widget)
+            // Disposing again or reading presentation after dispose must not throw
+            assertNotNull(widget.getText())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    fun testMyQuranClientHttpIntegrationSuccessErrorSizeLimitAndCancellation() {
+        val httpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server = httpServer
+
+        val citiesJson = """
+            {
+              "status": true,
+              "data": [
+                {"id": "1301", "lokasi": "KOTA JAKARTA"},
+                {"id": "../evil", "lokasi": "SHOULD BE FILTERED"},
+                {"id": "1201", "lokasi": "KAB. BANDUNG"}
+              ]
+            }
+        """.trimIndent()
+
+        val validScheduleJson = """
+            {
+              "status": true,
+              "data": {
+                "id": "1301",
+                "lokasi": "KOTA JAKARTA",
+                "daerah": "DKI JAKARTA",
+                "jadwal": {
+                  "tanggal": "Senin, 28/12/2026",
+                  "date": "2026-12-28",
+                  "imsak": "04:05",
+                  "subuh": "04:15",
+                  "terbit": "05:35",
+                  "dhuha": "06:00",
+                  "dzuhur": "11:55",
+                  "ashar": "15:20",
+                  "maghrib": "18:05",
+                  "isya": "19:20"
+                }
+              }
+            }
+        """.trimIndent()
+
+        httpServer.createContext("/v2/sholat/kota/semua") { exchange ->
+            val bytes = citiesJson.toByteArray(StandardCharsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+
+        httpServer.createContext("/v2/sholat/jadwal/1301/2026-12-28") { exchange ->
+            val bytes = validScheduleJson.toByteArray(StandardCharsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+
+        httpServer.createContext("/v2/sholat/jadwal/5000/2026-12-28") { exchange ->
+            val bytes = "Internal Server Error".toByteArray(StandardCharsets.UTF_8)
+            exchange.sendResponseHeaders(500, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+
+        httpServer.createContext("/v2/sholat/jadwal/9999/2026-12-28") { exchange ->
+            val huge = ByteArray(MyQuranClient.MAX_SCHEDULE_RESPONSE_BYTES + 4096) { 'a'.code.toByte() }
+            exchange.sendResponseHeaders(200, huge.size.toLong())
+            exchange.responseBody.use { it.write(huge) }
+        }
+
+        httpServer.start()
+        val baseUrl = "http://127.0.0.1:${httpServer.address.port}/v2"
+
+        // 1. Cities fetch over real HTTP stack
+        val cities = MyQuranClient.fetchCitiesFromUrl("$baseUrl/sholat/kota/semua", enforceAllowedHost = false)
+        assertEquals(2, cities.size)
+        assertEquals("1201", cities[0].id)
+        assertEquals("1301", cities[1].id)
+
+        // 2. Schedule fetch over real HTTP stack
+        val schedule = MyQuranClient.fetchScheduleFromBaseUrl(
+            baseUrl = baseUrl,
+            cityId = "1301",
+            isoDate = "2026-12-28",
+            enforceAllowedHost = false,
+        )
+        assertEquals("KOTA JAKARTA", schedule.cityName)
+        assertEquals("04:15", schedule.subuh)
+
+        // 3. HTTP 500 fails cleanly
+        assertTrue(
+            runCatching {
+                MyQuranClient.fetchScheduleFromBaseUrl(baseUrl, "5000", "2026-12-28", enforceAllowedHost = false)
+            }.isFailure,
+        )
+
+        // 4. Oversized response fails with size limit error
+        val oversizeError = runCatching {
+            MyQuranClient.fetchScheduleFromBaseUrl(baseUrl, "9999", "2026-12-28", enforceAllowedHost = false)
+        }.exceptionOrNull()
+        assertNotNull(oversizeError)
+        assertTrue(oversizeError?.message.orEmpty().contains("size limit"))
+
+        // 5. Host enforcement blocks non-myquran host
+        assertTrue(
+            runCatching {
+                MyQuranClient.fetchScheduleFromBaseUrl(baseUrl, "1301", "2026-12-28", enforceAllowedHost = true)
+            }.isFailure,
+        )
+
+        // 6. Canceled ProgressIndicator aborts immediately with ProcessCanceledException
+        val canceled = EmptyProgressIndicator().apply { cancel() }
+        val cancelResult = runCatching {
+            MyQuranClient.fetchCitiesFromUrl("$baseUrl/sholat/kota/semua", enforceAllowedHost = false, indicator = canceled)
+        }.exceptionOrNull()
+        assertTrue("Expected ProcessCanceledException but got $cancelResult", cancelResult is ProcessCanceledException)
+    }
+}

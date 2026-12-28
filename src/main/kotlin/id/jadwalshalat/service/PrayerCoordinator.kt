@@ -21,11 +21,13 @@ import id.jadwalshalat.settings.JadwalShalatSettings
 import id.jadwalshalat.ui.PrayerNotifier
 import id.jadwalshalat.util.PrayerTimeUtils
 import java.time.Duration
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZonedDateTime
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executor
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
@@ -49,7 +51,27 @@ data class RefreshOutcome(
 )
 
 @Service(Service.Level.APP)
-class PrayerCoordinator : Disposable {
+class PrayerCoordinator internal constructor(
+    private val clockProvider: () -> Instant,
+    private val settingsProvider: () -> JadwalShalatSettings,
+    private val cacheProvider: () -> JadwalShalatCache,
+    private val scheduleFetcher: (cityId: String, isoDate: String, indicator: ProgressIndicator?) -> DailySchedule,
+    private val notificationSink: (title: String, content: String, type: NotificationType, lingerMillis: Long) -> Unit,
+    private val listenerNotifier: (() -> Unit)?,
+    private val executorProvider: () -> Executor,
+) : Disposable {
+    constructor() : this(
+        clockProvider = Instant::now,
+        settingsProvider = JadwalShalatSettings::getInstance,
+        cacheProvider = JadwalShalatCache::getInstance,
+        scheduleFetcher = MyQuranClient::fetchSchedule,
+        notificationSink = { title, content, type, lingerMillis ->
+            PrayerNotifier.show(title, content, type, lingerMillis = lingerMillis)
+        },
+        listenerNotifier = null,
+        executorProvider = AppExecutorUtil::getAppExecutorService,
+    )
+
     @Volatile
     var uiSnapshot: PrayerUiSnapshot = PrayerUiSnapshot(
         statusText = JadwalShalatBundle.message("status.loading"),
@@ -111,7 +133,7 @@ class PrayerCoordinator : Disposable {
             if (disposed.get() || !started.compareAndSet(false, true)) {
                 return
             }
-            AppExecutorUtil.getAppExecutorService().execute {
+            executorProvider().execute {
                 if (disposed.get()) return@execute
                 val hasCompleteCache = loadCachedSchedules()
                 if (!hasCompleteCache && !disposed.get()) {
@@ -137,13 +159,13 @@ class PrayerCoordinator : Disposable {
     fun changeCity(cityId: String, cityName: String) {
         val validatedId = MyQuranClient.validateCityId(cityId)
         val trimmedName = cityName.trim().ifEmpty { validatedId }
-        val settings = JadwalShalatSettings.getInstance()
+        val settings = settingsProvider()
         val sameCity = synchronized(stateLock) {
             val wasSame = settings.cityId == validatedId && loadedCityId == validatedId
             settings.updateCity(validatedId, trimmedName)
             if (!wasSame) {
                 fetchGeneration.incrementAndGet()
-                nextAutoRefreshMillis = System.currentTimeMillis() + CITY_SWITCH_AUTO_REFRESH_GUARD_MILLIS
+                nextAutoRefreshMillis = clockProvider().toEpochMilli() + CITY_SWITCH_AUTO_REFRESH_GUARD_MILLIS
                 loadedCityId = null
                 parsedToday = null
                 parsedTomorrow = null
@@ -163,7 +185,7 @@ class PrayerCoordinator : Disposable {
         }
         if (!sameCity) {
             notifyListeners()
-            AppExecutorUtil.getAppExecutorService().execute {
+            executorProvider().execute {
                 if (!disposed.get()) {
                     loadCachedSchedules()
                     refreshAsync(force = true)
@@ -179,7 +201,7 @@ class PrayerCoordinator : Disposable {
             return
         }
         if (!force) {
-            val nowMillis = System.currentTimeMillis()
+            val nowMillis = clockProvider().toEpochMilli()
             if (nowMillis < nextAutoRefreshMillis) {
                 return
             }
@@ -193,7 +215,7 @@ class PrayerCoordinator : Disposable {
         }
 
         val expectedGen = fetchGeneration.get()
-        AppExecutorUtil.getAppExecutorService().execute {
+        executorProvider().execute {
             try {
                 if (disposed.get()) return@execute
                 val applied = loadSchedules(expectedGen, indicator = null)
@@ -210,7 +232,7 @@ class PrayerCoordinator : Disposable {
                     val failures = consecutiveFailures.incrementAndGet()
                     val delayMillis = (INITIAL_RETRY_DELAY_MILLIS shl (failures - 1).coerceAtMost(4))
                         .coerceAtMost(MAX_RETRY_DELAY_MILLIS)
-                    nextAutoRefreshMillis = System.currentTimeMillis() + delayMillis
+                    nextAutoRefreshMillis = clockProvider().toEpochMilli() + delayMillis
                     var changed = false
                     synchronized(stateLock) {
                         if (parsedToday == null) {
@@ -247,7 +269,7 @@ class PrayerCoordinator : Disposable {
             tick()
             return RefreshOutcome(updated = true, cityName = appliedCityName)
         }
-        return RefreshOutcome(updated = false, cityName = JadwalShalatSettings.getInstance().cityName)
+        return RefreshOutcome(updated = false, cityName = settingsProvider().cityName)
     }
 
     fun refreshDisplay() {
@@ -278,13 +300,19 @@ class PrayerCoordinator : Disposable {
         }
     }
 
+    internal fun runTickForTest() = tick()
+
+    internal fun loadCachedForTest(): Boolean = loadCachedSchedules()
+
+    internal fun hasTomorrowLoadedForTest(): Boolean = synchronized(stateLock) { parsedTomorrow != null }
+
     /**
      * Loads cached schedules for the current city if valid for today's date in the city's timezone.
      * Returns true if both today and tomorrow are present and valid in cache.
      */
     private fun loadCachedSchedules(): Boolean {
-        val settings = JadwalShalatSettings.getInstance()
-        val cache = JadwalShalatCache.getInstance()
+        val settings = settingsProvider()
+        val cache = cacheProvider()
         val requestedCityId = settings.cityId
         val candidates = listOfNotNull(
             parseCachedSchedule(cache.cachedTodayJson),
@@ -293,7 +321,7 @@ class PrayerCoordinator : Disposable {
 
         val candidateZone = candidates.firstOrNull()?.zoneId
             ?: PrayerTimeUtils.zoneIdForRegion(settings.cityRegion)
-        val todayDate = LocalDate.now(candidateZone)
+        val todayDate = ZonedDateTime.ofInstant(clockProvider(), candidateZone).toLocalDate()
         val tomorrowDate = todayDate.plusDays(1)
 
         val cachedToday = candidates.firstOrNull { it.date == todayDate } ?: return false
@@ -328,15 +356,15 @@ class PrayerCoordinator : Disposable {
      * Returns the updated city name if committed, or null if superseded.
      */
     private fun loadSchedules(expectedGen: Long, indicator: ProgressIndicator?): String? {
-        val settings = JadwalShalatSettings.getInstance()
-        val cache = JadwalShalatCache.getInstance()
+        val settings = settingsProvider()
+        val cache = cacheProvider()
         val requestedCityId = settings.cityId
         val estimatedZone = PrayerTimeUtils.zoneIdForRegion(settings.cityRegion)
-        val initialTodayDate = LocalDate.now(estimatedZone)
+        val initialTodayDate = ZonedDateTime.ofInstant(clockProvider(), estimatedZone).toLocalDate()
 
         var pair = fetchTodayAndTomorrow(requestedCityId, initialTodayDate, indicator)
         val actualZone = pair.first.zoneId
-        val actualTodayDate = LocalDate.now(actualZone)
+        val actualTodayDate = ZonedDateTime.ofInstant(clockProvider(), actualZone).toLocalDate()
 
         if (actualTodayDate != initialTodayDate) {
             // City belongs to a different Indonesian timezone whose calendar day differs right now
@@ -344,7 +372,7 @@ class PrayerCoordinator : Disposable {
             pair = if (reusedToday != null) {
                 val actualTomorrowIso = PrayerTimeUtils.tomorrowIso(actualTodayDate)
                 val nextDay = runCatching {
-                    MyQuranClient.fetchSchedule(requestedCityId, actualTomorrowIso, indicator)
+                    scheduleFetcher(requestedCityId, actualTomorrowIso, indicator)
                 }.onFailure { err ->
                     if (err is ProcessCanceledException) throw err
                     LOG.warn("Failed to load tomorrow's prayer schedule after timezone adjustment", err)
@@ -417,7 +445,7 @@ class PrayerCoordinator : Disposable {
         val tomorrowFuture = CompletableFuture.supplyAsync(
             {
                 try {
-                    val raw = MyQuranClient.fetchSchedule(cityId, tomorrowIso, indicator)
+                    val raw = scheduleFetcher(cityId, tomorrowIso, indicator)
                     PrayerTimeUtils.parseSchedule(raw)
                 } catch (cancelled: ProcessCanceledException) {
                     throw cancelled
@@ -426,11 +454,11 @@ class PrayerCoordinator : Disposable {
                     null
                 }
             },
-            AppExecutorUtil.getAppExecutorService(),
+            executorProvider(),
         )
 
         val todayParsed = try {
-            val todayRaw = MyQuranClient.fetchSchedule(cityId, todayIso, indicator)
+            val todayRaw = scheduleFetcher(cityId, todayIso, indicator)
             PrayerTimeUtils.parseSchedule(todayRaw)
                 ?: throw IllegalStateException("myQuran returned an invalid prayer schedule")
         } catch (error: Throwable) {
@@ -489,7 +517,7 @@ class PrayerCoordinator : Disposable {
                 return@synchronized
             }
 
-            val nowZoned = ZonedDateTime.now(today.zoneId)
+            val nowZoned = ZonedDateTime.ofInstant(clockProvider(), today.zoneId)
             val now = nowZoned.toLocalDateTime()
             val todayDate = nowZoned.toLocalDate()
             val todayIso = PrayerTimeUtils.todayIso(todayDate)
@@ -571,11 +599,11 @@ class PrayerCoordinator : Disposable {
             refreshAsync(force = false)
         }
         notifications.forEach { notification ->
-            PrayerNotifier.show(
+            notificationSink(
                 notification.title,
                 notification.content,
                 notification.type,
-                lingerMillis = notification.lingerMillis,
+                notification.lingerMillis,
             )
         }
         if (shouldBroadcast) {
@@ -602,7 +630,7 @@ class PrayerCoordinator : Disposable {
         prayer: NextPrayer,
         notifications: MutableList<PendingNotification>,
     ) {
-        val settings = JadwalShalatSettings.getInstance()
+        val settings = settingsProvider()
         if (!settings.remindersEnabled || !settings.notifyOnTime) {
             return
         }
@@ -641,7 +669,7 @@ class PrayerCoordinator : Disposable {
             return
         }
 
-        val settings = JadwalShalatSettings.getInstance()
+        val settings = settingsProvider()
         if (!settings.remindersEnabled) {
             return
         }
@@ -674,7 +702,7 @@ class PrayerCoordinator : Disposable {
     }
 
     private fun buildStatusText(schedule: DailySchedule, prayer: NextPrayer): String {
-        val settings = JadwalShalatSettings.getInstance()
+        val settings = settingsProvider()
         val countdown = PrayerTimeUtils.formatCountdown(prayer.remainingMillis, settings.compactStatusBar)
         val mutePrefix = if (settings.remindersEnabled) "" else "🔕 "
         return if (settings.showCityName) {
@@ -685,7 +713,7 @@ class PrayerCoordinator : Disposable {
     }
 
     private fun getOrBuildTooltip(parsed: ParsedSchedule): String {
-        val settings = JadwalShalatSettings.getInstance()
+        val settings = settingsProvider()
         val key = "${parsed.fingerprint}|${settings.showImsakAndDhuha}|${settings.showHijriDate}|${settings.remindersEnabled}"
         if (key == cachedTooltipKey) {
             return cachedTooltipHtml
@@ -732,6 +760,13 @@ class PrayerCoordinator : Disposable {
     }
 
     private fun notifyListeners() {
+        val customNotifier = listenerNotifier
+        if (customNotifier != null) {
+            if (!disposed.get()) {
+                customNotifier()
+            }
+            return
+        }
         val app = ApplicationManager.getApplication() ?: return
         if (app.isDisposed || disposed.get()) {
             return

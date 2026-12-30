@@ -41,7 +41,10 @@
     </extensions>
 
     <actions>
-        <group id="id.jadwalshalat.Actions" text="Jadwal Shalat" popup="true">
+        <group id="id.jadwalshalat.Actions"
+               text="Jadwal Shalat"
+               icon="id.jadwalshalat.JadwalShalatIcons.ToolWindow"
+               popup="true">
             <add-to-group group-id="ToolsMenu" anchor="last"/>
             <action id="id.jadwalshalat.SearchCity"
                     class="id.jadwalshalat.actions.SearchCityAction"

@@ -51,6 +51,21 @@ class PluginPlatformIntegrationTest : BasePlatformTestCase() {
         assertNotNull(NotificationGroupManager.getInstance().getNotificationGroup("Jadwal Shalat"))
 
         val actionManager = ActionManager.getInstance()
+        assertNotNull("Expected action group 'id.jadwalshalat.Actions' to be registered", actionManager.getAction("id.jadwalshalat.Actions"))
+        assertNotNull("Expected tool window icon to load", id.jadwalshalat.JadwalShalatIcons.ToolWindow)
+        listOf(
+            "/META-INF/pluginIcon.svg",
+            "/META-INF/pluginIcon_dark.svg",
+            "/icons/shalat.svg",
+            "/icons/shalat_dark.svg",
+            "/icons/shalat@20x20.svg",
+            "/icons/shalat@20x20_dark.svg",
+        ).forEach { resourcePath ->
+            assertNotNull(
+                "Expected icon resource '$resourcePath' on classpath",
+                PluginPlatformIntegrationTest::class.java.getResource(resourcePath),
+            )
+        }
         listOf(
             "id.jadwalshalat.SearchCity",
             "id.jadwalshalat.Refresh",

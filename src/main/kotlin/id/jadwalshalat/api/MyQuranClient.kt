@@ -231,21 +231,26 @@ object MyQuranClient {
         indicator: ProgressIndicator? = null,
     ): String {
         indicator?.checkCanceled()
+        if (enforceAllowedHost) {
+            val requestUri = URI.create(url)
+            if (!isAllowedRedirectUri(requestUri)) {
+                throw IllegalStateException("Blocked unexpected request to host '${requestUri.host}'")
+            }
+        }
         return HttpRequests.request(url)
             .accept("application/json")
             .userAgent(USER_AGENT)
             .connectTimeout(CONNECT_TIMEOUT_MILLIS)
             .readTimeout(READ_TIMEOUT_MILLIS)
             .forceHttps(enforceAllowedHost)
-            .apply {
-                if (enforceAllowedHost) {
-                    redirectLimit(0)
-                }
-            }
+            .followRedirects(false)
             .connect { request ->
                 indicator?.checkCanceled()
                 val conn = request.connection
                 if (conn is HttpURLConnection) {
+                    if (conn.responseCode in 300..399) {
+                        throw IllegalStateException("Blocked unexpected redirect (HTTP ${conn.responseCode})")
+                    }
                     if (enforceAllowedHost) {
                         val finalUri = conn.url.toURI()
                         if (!isAllowedRedirectUri(finalUri)) {

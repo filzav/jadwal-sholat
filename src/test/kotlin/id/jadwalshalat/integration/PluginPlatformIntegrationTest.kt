@@ -254,6 +254,19 @@ class PluginPlatformIntegrationTest : BasePlatformTestCase() {
             exchange.responseBody.use { it.write(huge) }
         }
 
+        var redirectTargetHit = false
+        httpServer.createContext("/v3/sholat/jadwal/3020/2026-12-28") { exchange ->
+            exchange.responseHeaders.add("Location", "/v3/redirect-target")
+            exchange.sendResponseHeaders(302, -1)
+            exchange.close()
+        }
+        httpServer.createContext("/v3/redirect-target") { exchange ->
+            redirectTargetHit = true
+            val bytes = validScheduleJson.toByteArray(StandardCharsets.UTF_8)
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+
         httpServer.start()
         val baseUrl = "http://127.0.0.1:${httpServer.address.port}/v3"
 
@@ -288,14 +301,28 @@ class PluginPlatformIntegrationTest : BasePlatformTestCase() {
         assertNotNull(oversizeError)
         assertTrue(oversizeError?.message.orEmpty().contains("size limit"))
 
-        // 5. Host enforcement blocks non-myquran host
+        // 5. HTTP 302 redirect is blocked without following Location
+        val redirectError = runCatching {
+            MyQuranClient.fetchScheduleFromBaseUrl(baseUrl, "3020", "2026-12-28", enforceAllowedHost = false)
+        }.exceptionOrNull()
+        assertNotNull(redirectError)
         assertTrue(
-            runCatching {
-                MyQuranClient.fetchScheduleFromBaseUrl(baseUrl, jakartaId, "2026-12-28", enforceAllowedHost = true)
-            }.isFailure,
+            "Expected redirect block error but got $redirectError",
+            redirectError is IllegalStateException && redirectError.message.orEmpty().contains("Blocked unexpected redirect"),
+        )
+        assertFalse("Redirect target should not have been requested", redirectTargetHit)
+
+        // 6. Host enforcement blocks non-myquran host with explicit host error (not redirectLimit error)
+        val hostError = runCatching {
+            MyQuranClient.fetchScheduleFromBaseUrl(baseUrl, jakartaId, "2026-12-28", enforceAllowedHost = true)
+        }.exceptionOrNull()
+        assertNotNull(hostError)
+        assertTrue(
+            "Expected host enforcement error but got $hostError",
+            hostError is IllegalStateException && hostError.message.orEmpty().contains("Blocked unexpected request"),
         )
 
-        // 6. Canceled ProgressIndicator aborts immediately with ProcessCanceledException
+        // 7. Canceled ProgressIndicator aborts immediately with ProcessCanceledException
         val canceled = EmptyProgressIndicator().apply { cancel() }
         val cancelResult = runCatching {
             MyQuranClient.fetchCitiesFromUrl("$baseUrl/sholat/kabkota/semua", enforceAllowedHost = false, indicator = canceled)
